@@ -29,7 +29,7 @@ list (host name, mode).
 
 ## Installation
 
-The easy way: download **`DOWNLOAD-SCIV-ONLINE.bat`** (posted on Discord, or in
+The easy way: download **`SCIV-Online-Setup.bat`** (posted on Discord, or in
 the root of this repository) and double-click it. It shows what you need,
 downloads this project and runs the installer. At the end, a **SCIV Online**
 shortcut appears on your Desktop.
