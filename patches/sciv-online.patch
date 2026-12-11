@@ -1,0 +1,2072 @@
+diff --git a/include/rex/system/xam/user_profile.h b/include/rex/system/xam/user_profile.h
+index ec37017..83766d2 100644
+--- a/include/rex/system/xam/user_profile.h
++++ b/include/rex/system/xam/user_profile.h
+@@ -218,7 +218,7 @@ class UserProfile {
+ 
+   uint64_t xuid() const { return xuid_; }
+   std::string name() const { return name_; }
+-  uint32_t signin_state() const { return 1; }
++  uint32_t signin_state() const { return 2; }  // SCIV online: 2 = signed in to Xbox LIVE (era 1 = local)
+   uint32_t type() const { return 1 | 2; /* local | online profile? */ }
+ 
+   void set_kernel_state(KernelState* ks) { kernel_state_ = ks; }
+diff --git a/sciv/sciv_fixups.toml b/sciv/sciv_fixups.toml
+index 151a87b..ab6c0ea 100644
+--- a/sciv/sciv_fixups.toml
++++ b/sciv/sciv_fixups.toml
+@@ -427,3 +427,11 @@ registers = ["r31"]
+ address = 0x82420D90
+ name = "sciv_intro_asset_watch"
+ registers = ["r3"]
++
++# --- Pink custom-colour workaround (see sciv_custom_body_snap in src/sciv_hooks.cpp)
++# memcpy entry (sub_82538A10: r3 = dst, r4 = src, r5 = size). For 3932-byte
++# custom-character records, snap Physique/Muscularity to the nearest extreme.
++[[midasm_hook]]
++address = 0x82538A10
++name = "sciv_custom_body_snap"
++registers = ["r4", "r5"]
+diff --git a/sciv/sciv_manifest.toml b/sciv/sciv_manifest.toml
+index cc4a39d..8bc5ba1 100644
+--- a/sciv/sciv_manifest.toml
++++ b/sciv/sciv_manifest.toml
+@@ -2,7 +2,7 @@
+ 
+ [project]
+ name = "sciv"
+-sdk_version = "0.8.0.0"
++sdk_version = "0.9.1"
+ game_root = "../Assets/SCIV"
+ 
+ [entrypoint]
+diff --git a/sciv/src/sciv_hooks.cpp b/sciv/src/sciv_hooks.cpp
+index 0aafb99..4d943a0 100644
+--- a/sciv/src/sciv_hooks.cpp
++++ b/sciv/src/sciv_hooks.cpp
+@@ -12,6 +12,7 @@
+ #include <atomic>
+ #include <cstdint>
+ #include <cstdlib>
++#include <cstring>
+ #include <string>
+ 
+ #include <rex/chrono/clock.h>
+@@ -271,3 +272,48 @@ void sciv_regdump_pre_probe() { sciv::DumpTypeRegistry("pre_probe   @82138818");
+ // proven correct; the bug is that the pump exits this stage with the registry
+ // empty.) See sciv_hooks.toml + SCIV_RECOMP_HISTORY.md.
+ void sciv_dump_drain() { sciv::DumpDrainCond(); }
++
++// Pink custom-colour workaround: snap custom-character body sliders to the
++// nearest extreme. The magenta/pink colour bug (issue #2) only appears when a
++// created character's Physique/Muscularity sit between the extremes; at +-50
++// both render correctly. Every custom-character record (3932 bytes: the
++// player's own saves AND the game's Story / Tower of Lost Souls opponents) is
++// moved around with memcpy (sub_82538A10) before use, so this hook watches for
++// 3932-byte copies and rewrites the SOURCE record's sliders before the copy:
++//   +84 (0x54) Physique    float 0.0..1.0  (UI = value*100-50)
++//   +88 (0x58) Muscularity u8    0..100    (UI = value-50)
++// Each value goes to the nearest end (ties go up). Set SCIV_NO_BODY_SNAP=1 to
++// disable.
++void sciv_custom_body_snap(PPCRegister& r4, PPCRegister& r5) {
++  if (r5.u32 != 3932u) {
++    return;
++  }
++  static const bool disabled = std::getenv("SCIV_NO_BODY_SNAP") != nullptr;
++  if (disabled) {
++    return;
++  }
++  auto* ks = rex::system::kernel_state();
++  if (!ks || !ks->memory() || r4.u32 == 0) {
++    return;
++  }
++  uint8_t* p = ks->memory()->virtual_membase() + r4.u32;
++  uint32_t bits = (uint32_t(p[84]) << 24) | (uint32_t(p[85]) << 16) |
++                  (uint32_t(p[86]) << 8) | uint32_t(p[87]);
++  float physique;
++  std::memcpy(&physique, &bits, sizeof(physique));
++  const uint8_t muscularity = p[88];
++  if (!(physique >= 0.0f && physique <= 1.0f) || muscularity > 100) {
++    return;  // not a custom-character record
++  }
++  const float new_physique = physique >= 0.5f ? 1.0f : 0.0f;
++  const uint8_t new_muscularity = muscularity >= 50 ? 100 : 0;
++  if (new_physique != physique) {
++    uint32_t nb;
++    std::memcpy(&nb, &new_physique, sizeof(nb));
++    p[84] = uint8_t(nb >> 24);
++    p[85] = uint8_t(nb >> 16);
++    p[86] = uint8_t(nb >> 8);
++    p[87] = uint8_t(nb);
++  }
++  p[88] = new_muscularity;
++}
+diff --git a/src/kernel/CMakeLists.txt b/src/kernel/CMakeLists.txt
+index 99ea636..f6e5650 100644
+--- a/src/kernel/CMakeLists.txt
++++ b/src/kernel/CMakeLists.txt
+@@ -23,6 +23,7 @@ set(REXKERNEL_SOURCES
+     xam/xam_video.cpp
+     xam/xam_voice.cpp
+     xam/xam_misc.cpp
++    xam/sciv_online.cpp
+     xam/apps/xam_app.cpp
+     xam/apps/xgi_app.cpp
+     xam/apps/xlivebase_app.cpp
+@@ -67,3 +68,7 @@ list(TRANSFORM REXKERNEL_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+ target_sources(rexruntime PRIVATE ${REXKERNEL_SOURCES})
+ 
+ target_link_libraries(rexruntime PRIVATE o1heap rexcore rexfilesystem rexgraphics rexui rexaudio rexinput imgui)
++if(WIN32)
++  # SCIV Online: HTTP (WinHTTP) e deteccao da placa de rede
++  target_link_libraries(rexruntime PRIVATE winhttp iphlpapi ws2_32)
++endif()
+diff --git a/src/kernel/xam/apps/xgi_app.cpp b/src/kernel/xam/apps/xgi_app.cpp
+index 7fd57ec..c8fd21f 100644
+--- a/src/kernel/xam/apps/xgi_app.cpp
++++ b/src/kernel/xam/apps/xgi_app.cpp
+@@ -10,6 +10,7 @@
+  */
+ 
+ #include <rex/kernel/xam/apps/xgi_app.h>
++#include "../sciv_online.h"
+ #include <rex/logging.h>
+ #include <rex/thread.h>
+ 
+@@ -27,6 +28,13 @@ XgiApp::XgiApp(KernelState* kernel_state) : App(kernel_state, 0xFB) {}
+ 
+ X_HRESULT XgiApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
+                                       uint32_t buffer_length) {
++  // SCIV Online: sessoes (criar/buscar/entrar/sair...) sao tratadas no sciv_online.cpp.
++  {
++    uint32_t online_result = 0;
++    if (online::HandleXgiMessage(message, buffer_ptr, buffer_length, &online_result)) {
++      return online_result;
++    }
++  }
+   // NOTE: buffer_length may be zero or valid.
+   auto buffer = memory_->TranslateVirtual(buffer_ptr);
+   switch (message) {
+diff --git a/src/kernel/xam/apps/xlivebase_app.cpp b/src/kernel/xam/apps/xlivebase_app.cpp
+index ea25e12..221ce6f 100644
+--- a/src/kernel/xam/apps/xlivebase_app.cpp
++++ b/src/kernel/xam/apps/xlivebase_app.cpp
+@@ -66,6 +66,14 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message, uint32_t buffer_pt
+           buffer_ptr, buffer_length);
+       return X_E_FAIL;
+     }
++    case 0x0005800E: {
++      // XUserMuteListQuery: { u32 user_index; u64 remote_xuid; u32 result }, e
++      // buffer_length aponta para o BOOL de resposta. SCIV Online: ninguem esta mutado.
++      REXKRNL_DEBUG("XUserMuteListQuery({:08X}, {:08X})", buffer_ptr, buffer_length);
++      if (!buffer_ptr || !buffer_length) return X_E_INVALIDARG;
++      memory::store_and_swap<uint32_t>(memory_->TranslateVirtual(buffer_length), 0);
++      return X_E_SUCCESS;
++    }
+     case 0x00058046: {
+       // Required to be successful for 4D530910 to detect signed-in profile
+       // Doesn't seem to set anything in the given buffer, probably only takes
+diff --git a/src/kernel/xam/sciv_online.cpp b/src/kernel/xam/sciv_online.cpp
+new file mode 100644
+index 0000000..3c96182
+--- /dev/null
++++ b/src/kernel/xam/sciv_online.cpp
+@@ -0,0 +1,1175 @@
++/**
++ * SCIV Online - matchmaking do Soulcalibur IV no runtime do ReXGlue.
++ *
++ * Porte da parte de sessoes/XNet do Xenia Canary Netplay (AdrianCassar) para o
++ * runtime do ReXGlue. Fala HTTP+JSON com o sciv-server (API compativel com o
++ * Xenia-WebServices). Os pacotes do jogo continuam indo direto de PC para PC
++ * (UDP); o servidor so guarda e lista as sessoes.
++ *
++ * cvars (sciv.toml):
++ *   online_server    = "127.0.0.1:36000"  endereco do servidor de partidas
++ *   online_gamertag  = ""                 nome exibido (vazio = usuario do Windows)
++ *   online_port      = 1000               porta anunciada no XNADDR
++ *   online_local_ip  = ""                 forca o IP local (vazio = automatico)
++ *   online_title_id  = "4E4D07E0"         Title ID do SCIV
++ *   online_instance  = 0                  1 = segundo jogo no mesmo PC (portas +10000)
++ */
++
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#include "sciv_online.h"
++
++#include <algorithm>
++#include <array>
++#include <atomic>
++#include <chrono>
++#include <cstring>
++#include <map>
++#include <mutex>
++#include <optional>
++#include <random>
++#include <string>
++#include <thread>
++#include <vector>
++
++#include <rex/cvar.h>
++#include <rex/kernel/xam/private.h>
++#include <rex/logging.h>
++#include <rex/system/kernel_state.h>
++#include <rex/types.h>
++
++#define JSON_NOEXCEPTION
++#include "../../../thirdparty/inja/third_party/include/nlohmann/json.hpp"
++
++#if REX_PLATFORM_WIN32
++#define _WINSOCK_DEPRECATED_NO_WARNINGS
++#include <winsock2.h>  // NOLINT(build/include_order)
++#include <ws2tcpip.h>  // NOLINT(build/include_order)
++#include <iphlpapi.h>  // NOLINT(build/include_order)
++#include <winhttp.h>   // NOLINT(build/include_order)
++#pragma comment(lib, "winhttp.lib")
++#pragma comment(lib, "iphlpapi.lib")
++#pragma comment(lib, "ws2_32.lib")
++#pragma comment(lib, "advapi32.lib")
++#else
++#include <arpa/inet.h>
++#include <netinet/in.h>
++#include <sys/socket.h>
++#include <sys/time.h>
++#include <unistd.h>
++#endif
++
++REXCVAR_DEFINE_STRING(online_server, "127.0.0.1:36000", "Online",
++                      "Servidor de partidas do SCIV Online (host:porta)");
++REXCVAR_DEFINE_STRING(online_gamertag, "", "Online",
++                      "Gamertag online (vazio = nome do usuario do Windows)");
++REXCVAR_DEFINE_INT32(online_port, 1000, "Online", "Porta anunciada no XNADDR");
++REXCVAR_DEFINE_STRING(online_local_ip, "", "Online", "Forca o IP local (vazio = automatico)");
++REXCVAR_DEFINE_STRING(online_title_id, "4E4D07E0", "Online", "Title ID enviado ao servidor");
++REXCVAR_DEFINE_INT32(online_instance, 0, "Online",
++                     "Instancia do jogo no mesmo PC (0 = normal; 1 = segundo jogo, portas +10000)");
++
++namespace rex {
++namespace kernel {
++namespace xam {
++namespace online {
++
++using json = nlohmann::json;
++
++// ---------------------------------------------------------------------------
++// Estruturas do jogo (big-endian), iguais as do Xenia Canary Netplay (xnet.h)
++// ---------------------------------------------------------------------------
++#pragma pack(push, 1)
++struct G_XNADDR {
++  uint32_t ina;        // ordem de rede (bytes crus)
++  uint32_t inaOnline;  // ordem de rede (bytes crus)
++  rex::be<uint16_t> wPortOnline;
++  uint8_t abEnet[6];
++  // SGADDR abOnline (0x14)
++  uint32_t sg_ina;
++  rex::be<uint32_t> sg_spi;
++  rex::be<uint64_t> sg_xbox_id;
++  uint8_t sg_platform_type;
++  uint8_t sg_reserved[3];
++};
++static_assert(sizeof(G_XNADDR) == 0x24, "XNADDR");
++
++struct G_XSESSION_INFO {
++  uint8_t sessionID[8];
++  G_XNADDR hostAddress;
++  uint8_t keyExchangeKey[16];
++};
++static_assert(sizeof(G_XSESSION_INFO) == 0x3C, "XSESSION_INFO");
++
++struct G_XSESSION_SEARCHRESULT {
++  G_XSESSION_INFO info;
++  rex::be<uint32_t> open_public_slots;
++  rex::be<uint32_t> open_private_slots;
++  rex::be<uint32_t> filled_public_slots;
++  rex::be<uint32_t> filled_private_slots;
++  rex::be<uint32_t> properties_count;
++  rex::be<uint32_t> contexts_count;
++  rex::be<uint32_t> properties_ptr;
++  rex::be<uint32_t> contexts_ptr;
++};
++static_assert(sizeof(G_XSESSION_SEARCHRESULT) == 0x5C, "XSESSION_SEARCHRESULT");
++
++struct G_XSESSION_LOCAL_DETAILS {
++  rex::be<uint32_t> UserIndexHost;
++  rex::be<uint32_t> GameType;
++  rex::be<uint32_t> GameMode;
++  rex::be<uint32_t> Flags;
++  rex::be<uint32_t> MaxPublicSlots;
++  rex::be<uint32_t> MaxPrivateSlots;
++  rex::be<uint32_t> AvailablePublicSlots;
++  rex::be<uint32_t> AvailablePrivateSlots;
++  rex::be<uint32_t> ActualMemberCount;
++  rex::be<uint32_t> ReturnedMemberCount;
++  rex::be<uint32_t> eState;
++  uint8_t pad_[4];  // alinhamento do Nonce (uint64) na struct original
++  rex::be<uint64_t> Nonce;
++  G_XSESSION_INFO sessionInfo;
++  uint8_t xnkidArbitration[8];
++  rex::be<uint32_t> SessionMembers_ptr;
++};
++static_assert(sizeof(G_XSESSION_LOCAL_DETAILS) == 0x80, "XSESSION_LOCAL_DETAILS");
++
++struct G_XSESSION_MEMBER {
++  rex::be<uint64_t> OnlineXUID;
++  rex::be<uint32_t> UserIndex;
++  rex::be<uint32_t> Flags;
++};
++static_assert(sizeof(G_XSESSION_MEMBER) == 0x10, "XSESSION_MEMBER");
++
++struct G_XGI_SESSION_CREATE {
++  rex::be<uint32_t> obj_ptr;
++  rex::be<uint32_t> flags;
++  rex::be<uint32_t> num_slots_public;
++  rex::be<uint32_t> num_slots_private;
++  rex::be<uint32_t> user_index;
++  rex::be<uint32_t> session_info_ptr;
++  rex::be<uint32_t> nonce_ptr;
++};
++struct G_XGI_SESSION_STATE {
++  rex::be<uint32_t> obj_ptr;
++  rex::be<uint32_t> flags;
++  rex::be<uint64_t> session_nonce;
++};
++struct G_XGI_SESSION_MODIFY {
++  rex::be<uint32_t> obj_ptr;
++  rex::be<uint32_t> flags;
++  rex::be<uint32_t> maxPublicSlots;
++  rex::be<uint32_t> maxPrivateSlots;
++};
++struct G_XGI_SESSION_MANAGE {
++  rex::be<uint32_t> obj_ptr;
++  rex::be<uint32_t> array_count;
++  rex::be<uint32_t> xuid_array_ptr;
++  rex::be<uint32_t> indices_array_ptr;
++  rex::be<uint32_t> private_slots_array_ptr;
++};
++struct G_XGI_SESSION_SEARCH {
++  rex::be<uint32_t> proc_index;
++  rex::be<uint32_t> user_index;
++  rex::be<uint32_t> num_results;
++  rex::be<uint16_t> num_props;
++  rex::be<uint16_t> num_ctx;
++  rex::be<uint32_t> props_ptr;
++  rex::be<uint32_t> ctx_ptr;
++  rex::be<uint32_t> results_buffer_size;
++  rex::be<uint32_t> search_results_ptr;
++};
++struct G_XGI_SESSION_SEARCH_BYIDS {
++  rex::be<uint32_t> user_index;
++  rex::be<uint32_t> num_session_ids;
++  rex::be<uint32_t> session_ids_ptr;
++  rex::be<uint32_t> results_buffer_size;
++  rex::be<uint32_t> search_results_ptr;
++};
++struct G_XGI_SESSION_DETAILS {
++  rex::be<uint32_t> obj_ptr;
++  rex::be<uint32_t> details_buffer_size;  // ponteiro para uint32 (tamanho)
++  rex::be<uint32_t> session_details_ptr;
++};
++#pragma pack(pop)
++
++static_assert(sizeof(G_XGI_SESSION_CREATE) == 0x1C, "XGI_SESSION_CREATE");
++static_assert(sizeof(G_XGI_SESSION_STATE) == 0x10, "XGI_SESSION_STATE");
++static_assert(sizeof(G_XGI_SESSION_MANAGE) == 0x14, "XGI_SESSION_MANAGE");
++static_assert(sizeof(G_XGI_SESSION_SEARCH) == 0x20, "XGI_SESSION_SEARCH");
++
++// Resultados
++constexpr uint32_t kOk = 0;
++constexpr uint32_t kInvalidArg = 0x80070057;
++constexpr uint32_t kFail = 0x80004005;
++constexpr uint32_t kSessionNotFound = 0x80155206;  // X_ONLINE_E_SESSION_NOT_FOUND
++
++// Flags de sessao
++constexpr uint32_t kFlagHost = 0x01;
++constexpr uint32_t kFlagPresence = 0x02;
++constexpr uint32_t kFlagStats = 0x04;
++constexpr uint32_t kFlagMatchmaking = 0x08;
++constexpr uint32_t kFlagArbitration = 0x10;
++constexpr uint32_t kLiveFlags = kFlagPresence | kFlagStats | kFlagMatchmaking | kFlagArbitration;
++
++constexpr uint8_t kXnkidOnlinePeer = 0x80;
++constexpr uint8_t kXnkidSystemLink = 0x00;
++
++// XNetGetTitleXnAddr
++constexpr uint32_t XNADDR_STATIC = 0x04;
++constexpr uint32_t XNADDR_GATEWAY = 0x20;
++constexpr uint32_t XNADDR_DNS = 0x40;
++constexpr uint32_t XNADDR_ONLINE = 0x80;
++
++template <typename T>
++static T* Guest(uint32_t ptr) {
++  return ptr ? REX_KERNEL_MEMORY()->TranslateVirtual<T*>(ptr) : nullptr;
++}
++
++static std::string Hex16(uint64_t v) {
++  char buf[17];
++  std::snprintf(buf, sizeof(buf), "%016llx", (unsigned long long)v);
++  return buf;
++}
++static std::string Hex16Upper(uint64_t v) {
++  char buf[17];
++  std::snprintf(buf, sizeof(buf), "%016llX", (unsigned long long)v);
++  return buf;
++}
++static uint64_t ParseHex64(const std::string& s) {
++  return s.empty() ? 0 : std::strtoull(s.c_str(), nullptr, 16);
++}
++static std::string IpToString(uint32_t raw) {
++  const uint8_t* b = reinterpret_cast<const uint8_t*>(&raw);
++  char buf[16];
++  std::snprintf(buf, sizeof(buf), "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
++  return buf;
++}
++static uint32_t IpFromString(const std::string& s) {
++  in_addr a{};
++  if (s.empty() || inet_pton(AF_INET, s.c_str(), &a) != 1) return 0;
++  uint32_t raw;
++  std::memcpy(&raw, &a, 4);
++  return raw;
++}
++static bool IsPrivateOrLoopback(uint32_t raw) {
++  const uint8_t* b = reinterpret_cast<const uint8_t*>(&raw);
++  return raw == 0 || b[0] == 127 || b[0] == 10 || (b[0] == 172 && (b[1] & 0xF0) == 16) ||
++         (b[0] == 192 && b[1] == 168) || (b[0] == 169 && b[1] == 254) ||
++         (b[0] == 100 && (b[1] & 0xC0) == 64);  // CGNAT
++}
++static std::string MacToString(const uint8_t* mac) {
++  char buf[13];
++  std::snprintf(buf, sizeof(buf), "%02X%02X%02X%02X%02X%02X", mac[0], mac[1], mac[2], mac[3],
++                mac[4], mac[5]);
++  return buf;
++}
++static void MacFromString(const std::string& s, uint8_t* mac) {
++  std::memset(mac, 0, 6);
++  for (size_t i = 0; i < 6 && i * 2 + 1 < s.size(); i++) {
++    mac[i] = static_cast<uint8_t>(std::strtoul(s.substr(i * 2, 2).c_str(), nullptr, 16));
++  }
++}
++static void WriteXnkid(uint64_t id, uint8_t* out) {
++  for (int i = 0; i < 8; i++) out[i] = static_cast<uint8_t>(id >> (56 - 8 * i));
++}
++static uint64_t ReadXnkid(const uint8_t* in) {
++  uint64_t v = 0;
++  for (int i = 0; i < 8; i++) v = (v << 8) | in[i];
++  return v;
++}
++static uint64_t Random64() {
++  static std::mt19937_64 rng(std::random_device{}() ^
++                             (uint64_t)std::chrono::steady_clock::now().time_since_epoch().count());
++  static std::mutex m;
++  std::lock_guard<std::mutex> lock(m);
++  return rng();
++}
++
++// ---------------------------------------------------------------------------
++// Estado global
++// ---------------------------------------------------------------------------
++struct Identity {
++  bool ready = false;
++  uint32_t local_ip = 0;   // ordem de rede
++  uint32_t public_ip = 0;  // ordem de rede (como o servidor nos ve)
++  uint8_t mac[6] = {};
++  uint64_t online_xuid = 0;
++  std::string gamertag;
++  bool registered = false;
++  std::chrono::steady_clock::time_point last_register_try{};
++};
++
++// g_id_mutex: identidade (rapido, sem rede). g_mutex: sessoes. g_cache_mutex: enderecos.
++// Nenhuma chamada HTTP acontece segurando g_id_mutex ou g_cache_mutex.
++static std::mutex g_id_mutex;
++static std::mutex g_mutex;
++static std::mutex g_cache_mutex;
++static std::mutex g_register_mutex;
++static Identity g_id;
++
++// Cache de enderecos de outros jogadores (ip -> XNADDR) para InAddrToXnAddr.
++static std::map<uint32_t, G_XNADDR> g_xnaddr_cache;
++
++// Portas: deslocamento desta instancia e dos outros jogos (por IP).
++constexpr uint32_t kInstancePortStep = 10000;
++static std::atomic<uint32_t> g_own_local_ip{0};
++static std::atomic<uint32_t> g_own_public_ip{0};
++static std::map<uint32_t, uint32_t> g_peer_port_offset;  // ip -> deslocamento (g_cache_mutex)
++
++static uint32_t MyPortOffset() {
++  int32_t inst = REXCVAR_GET(online_instance);
++  return inst > 0 && inst < 6 ? static_cast<uint32_t>(inst) * kInstancePortStep : 0;
++}
++static uint32_t PeerOffsetLocked(uint32_t ip_raw);  // definido em "Portas"
++
++// ---------------------------------------------------------------------------
++// HTTP (WinHTTP)
++// ---------------------------------------------------------------------------
++struct HttpResult {
++  int status = 0;
++  std::string body;
++};
++
++#if REX_PLATFORM_WIN32
++static std::wstring Widen(const std::string& s) { return std::wstring(s.begin(), s.end()); }
++
++static HttpResult Http(const char* method, const std::string& path, const std::string& body = {}) {
++  HttpResult result;
++  std::string server = REXCVAR_GET(online_server);
++  for (const char* prefix : {"http://", "HTTP://"}) {
++    if (server.rfind(prefix, 0) == 0) server = server.substr(std::strlen(prefix));
++  }
++  while (!server.empty() && server.back() == '/') server.pop_back();
++  std::string host = server;
++  INTERNET_PORT port = 36000;
++  if (auto colon = server.rfind(':'); colon != std::string::npos) {
++    host = server.substr(0, colon);
++    port = static_cast<INTERNET_PORT>(std::atoi(server.c_str() + colon + 1));
++  }
++
++  HINTERNET session = WinHttpOpen(L"SCIV-Online/1.0", WINHTTP_ACCESS_TYPE_NO_PROXY,
++                                  WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
++  if (!session) return result;
++  WinHttpSetTimeouts(session, 2000, 2000, 3000, 3000);
++  HINTERNET connect = WinHttpConnect(session, Widen(host).c_str(), port, 0);
++  HINTERNET request = nullptr;
++  if (connect) {
++    request = WinHttpOpenRequest(connect, Widen(method).c_str(), Widen(path).c_str(), nullptr,
++                                 WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0);
++  }
++  if (request) {
++    const wchar_t* headers = L"Content-Type: application/json\r\n";
++    BOOL ok = WinHttpSendRequest(request, headers, (DWORD)-1L,
++                                 body.empty() ? WINHTTP_NO_REQUEST_DATA : (LPVOID)body.data(),
++                                 (DWORD)body.size(), (DWORD)body.size(), 0);
++    if (ok) ok = WinHttpReceiveResponse(request, nullptr);
++    if (ok) {
++      DWORD status = 0, size = sizeof(status);
++      WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
++                          WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX);
++      result.status = (int)status;
++      DWORD avail = 0;
++      while (WinHttpQueryDataAvailable(request, &avail) && avail) {
++        std::string chunk(avail, '\0');
++        DWORD read = 0;
++        if (!WinHttpReadData(request, chunk.data(), avail, &read) || !read) break;
++        result.body.append(chunk.data(), read);
++      }
++    } else {
++      REXKRNL_WARN("[online] Sem resposta do servidor {} ({} {}) erro={}", server, method, path,
++                   (uint32_t)GetLastError());
++    }
++  }
++  if (request) WinHttpCloseHandle(request);
++  if (connect) WinHttpCloseHandle(connect);
++  WinHttpCloseHandle(session);
++  return result;
++}
++
++static void DetectLocalNetwork(Identity& id) {
++  ULONG size = 16 * 1024;
++  std::vector<uint8_t> buffer(size);
++  auto* addrs = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data());
++  ULONG flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST;
++  ULONG rc = GetAdaptersAddresses(AF_INET, flags, nullptr, addrs, &size);
++  if (rc == ERROR_BUFFER_OVERFLOW) {
++    buffer.resize(size);
++    addrs = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data());
++    rc = GetAdaptersAddresses(AF_INET, flags, nullptr, addrs, &size);
++  }
++  if (rc != NO_ERROR) return;
++
++  IP_ADAPTER_ADDRESSES* best = nullptr;
++  int best_score = -1;
++  for (auto* a = addrs; a; a = a->Next) {
++    if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK) continue;
++    if (!a->FirstUnicastAddress || a->PhysicalAddressLength != 6) continue;
++    int score = 0;
++    if (a->FirstGatewayAddress) score += 10;  // tem rota para a internet
++    if (a->IfType == IF_TYPE_ETHERNET_CSMACD) score += 2;
++    if (a->IfType == IF_TYPE_IEEE80211) score += 1;
++    if (score > best_score) {
++      best_score = score;
++      best = a;
++    }
++  }
++  if (!best) return;
++  auto* sa = reinterpret_cast<sockaddr_in*>(best->FirstUnicastAddress->Address.lpSockaddr);
++  std::memcpy(&id.local_ip, &sa->sin_addr, 4);
++  std::memcpy(id.mac, best->PhysicalAddress, 6);
++}
++
++static std::string WindowsUserName() {
++  char name[256] = {};
++  DWORD len = sizeof(name);
++  if (GetUserNameA(name, &len)) return name;
++  return "Jogador";
++}
++#else
++// Versao POSIX (usada nos testes fora do Windows).
++static HttpResult Http(const char* method, const std::string& path, const std::string& body = {}) {
++  HttpResult result;
++  std::string server = REXCVAR_GET(online_server);
++  if (server.rfind("http://", 0) == 0) server = server.substr(7);
++  std::string host = server;
++  int port = 36000;
++  if (auto colon = server.rfind(':'); colon != std::string::npos) {
++    host = server.substr(0, colon);
++    port = std::atoi(server.c_str() + colon + 1);
++  }
++  int fd = socket(AF_INET, SOCK_STREAM, 0);
++  if (fd < 0) return result;
++  timeval tv{3, 0};
++  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
++  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
++  sockaddr_in addr{};
++  addr.sin_family = AF_INET;
++  addr.sin_port = htons(static_cast<uint16_t>(port));
++  inet_pton(AF_INET, host.c_str(), &addr.sin_addr);
++  if (connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
++    close(fd);
++    return result;
++  }
++  std::string req = std::string(method) + " " + path + " HTTP/1.1\r\nHost: " + host +
++                    "\r\nContent-Type: application/json\r\nContent-Length: " +
++                    std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
++  send(fd, req.data(), req.size(), 0);
++  std::string resp;
++  char buf[4096];
++  ssize_t n;
++  while ((n = recv(fd, buf, sizeof(buf), 0)) > 0) resp.append(buf, n);
++  close(fd);
++  auto sp = resp.find(' ');
++  if (sp != std::string::npos) result.status = std::atoi(resp.c_str() + sp + 1);
++  auto he = resp.find("\r\n\r\n");
++  if (he != std::string::npos) result.body = resp.substr(he + 4);
++  return result;
++}
++static void DetectLocalNetwork(Identity&) {}
++static std::string WindowsUserName() { return "Jogador"; }
++#endif
++
++static std::string TitleId() { return REXCVAR_GET(online_title_id); }
++
++static json ParseJson(const std::string& s) {
++  json j = json::parse(s, nullptr, false);
++  return j.is_discarded() ? json() : j;
++}
++static std::string JStr(const json& j, const char* k) {
++  return (j.is_object() && j.contains(k) && j[k].is_string()) ? j[k].get<std::string>()
++                                                              : std::string();
++}
++static uint32_t JU32(const json& j, const char* k) {
++  return (j.is_object() && j.contains(k) && j[k].is_number()) ? j[k].get<uint32_t>() : 0;
++}
++
++// ---------------------------------------------------------------------------
++// Identidade
++// ---------------------------------------------------------------------------
++static uint64_t Fnv1a64(const void* data, size_t len, uint64_t h = 1469598103934665603ull) {
++  const uint8_t* p = static_cast<const uint8_t*>(data);
++  for (size_t i = 0; i < len; i++) {
++    h ^= p[i];
++    h *= 1099511628211ull;
++  }
++  return h;
++}
++
++// Registra o jogador no servidor (uma vez; tenta de novo a cada 10 s se falhar).
++// Faz HTTP sem segurar g_id_mutex, entao nao trava quem so precisa do XUID.
++static void RegisterPlayer() {
++  std::lock_guard<std::mutex> reg_lock(g_register_mutex);
++  Identity snapshot;
++  {
++    std::lock_guard<std::mutex> lock(g_id_mutex);
++    auto now = std::chrono::steady_clock::now();
++    if (g_id.registered || now - g_id.last_register_try < std::chrono::seconds(10)) return;
++    g_id.last_register_try = now;
++    snapshot = g_id;
++  }
++
++  // Como o servidor enxerga este PC (IP publico, ou o IP da rede local se o
++  // servidor estiver na mesma rede).
++  HttpResult who = Http("GET", "/whoami");
++  if (who.status != 200) {
++    REXKRNL_WARN("[online] Servidor {} nao respondeu ao /whoami (status {})",
++                 REXCVAR_GET(online_server), who.status);
++    return;
++  }
++  uint32_t seen = IpFromString(JStr(ParseJson(who.body), "address"));
++  // Servidor no proprio PC/rede local: o IP "publico" vira o IP da rede local.
++  const uint32_t public_ip = (seen && !IsPrivateOrLoopback(seen)) ? seen : snapshot.local_ip;
++
++  json player = {{"xuid", Hex16Upper(snapshot.online_xuid)},
++                 {"gamertag", snapshot.gamertag},
++                 {"machineId", Hex16Upper(0xFA00000000000000ull |
++                                          (Fnv1a64(snapshot.mac, 6) & 0x0000FFFFFFFFFFFFull))},
++                 {"hostAddress", IpToString(public_ip)},
++                 {"macAddress", MacToString(snapshot.mac)}};
++  HttpResult r = Http("POST", "/players", player.dump());
++  const bool ok = (r.status == 201 || r.status == 200);
++  {
++    std::lock_guard<std::mutex> lock(g_id_mutex);
++    g_id.public_ip = public_ip;
++    g_own_public_ip = public_ip;
++    g_id.registered = ok;
++  }
++  REXKRNL_INFO("[online] Registro do jogador {} ({:016X}) no servidor {}: status {} | IP local {} | "
++               "IP publico {}",
++               snapshot.gamertag, snapshot.online_xuid, REXCVAR_GET(online_server), r.status,
++               IpToString(snapshot.local_ip), IpToString(public_ip));
++}
++
++static void EnsureIdentityLocked() {
++  if (!g_id.ready) {
++    DetectLocalNetwork(g_id);
++    if (!REXCVAR_GET(online_local_ip).empty()) {
++      if (uint32_t ip = IpFromString(REXCVAR_GET(online_local_ip))) g_id.local_ip = ip;
++    }
++    if (!g_id.local_ip) g_id.local_ip = IpFromString("127.0.0.1");
++    bool mac_zero = true;
++    for (uint8_t b : g_id.mac) mac_zero &= (b == 0);
++    if (mac_zero) {  // sem placa detectada: MAC estavel derivado do usuario + IP local
++      std::string u = WindowsUserName();
++      uint64_t h = Fnv1a64(u.data(), u.size());
++      h = Fnv1a64(&g_id.local_ip, 4, h);
++      for (int i = 0; i < 6; i++) g_id.mac[i] = static_cast<uint8_t>(h >> (8 * i));
++      g_id.mac[0] = (g_id.mac[0] & 0xFE) | 0x02;  // localmente administrado
++    }
++    const int32_t instance = MyPortOffset() / kInstancePortStep;
++    if (instance) g_id.mac[5] ^= static_cast<uint8_t>(instance);  // outro "aparelho"
++    g_id.gamertag = REXCVAR_GET(online_gamertag);
++    if (g_id.gamertag.empty()) {
++      g_id.gamertag = WindowsUserName();
++      if (instance) g_id.gamertag += "-" + std::to_string(instance + 1);
++    }
++    if (g_id.gamertag.size() > 15) g_id.gamertag.resize(15);
++    // XUID online estavel por PC + gamertag.
++    uint64_t h = Fnv1a64(g_id.mac, 6);
++    h = Fnv1a64(g_id.gamertag.data(), g_id.gamertag.size(), h);
++    g_id.online_xuid = 0x0009000000000000ull | (h & 0x0000FFFFFFFFFFFFull);
++    g_id.public_ip = g_id.local_ip;
++    g_own_local_ip = g_id.local_ip;
++    g_own_public_ip = g_id.public_ip;
++    g_id.ready = true;
++    REXKRNL_INFO("[online] Identidade: gamertag={} xuid={:016X} ip_local={} mac={}",
++                 g_id.gamertag, g_id.online_xuid, IpToString(g_id.local_ip),
++                 MacToString(g_id.mac));
++  }
++}
++
++// Copia da identidade (rapido, sem rede).
++static Identity GetIdentity() {
++  std::lock_guard<std::mutex> lock(g_id_mutex);
++  EnsureIdentityLocked();
++  return g_id;
++}
++
++void EnsureStarted() {
++  GetIdentity();
++  RegisterPlayer();
++}
++
++uint64_t OnlineXuid() { return GetIdentity().online_xuid; }
++
++const char* Gamertag() {
++  std::lock_guard<std::mutex> lock(g_id_mutex);
++  EnsureIdentityLocked();
++  return g_id.gamertag.c_str();  // nao muda depois de pronto
++}
++
++// ---------------------------------------------------------------------------
++// XNet
++// ---------------------------------------------------------------------------
++static void FillOwnXnAddrFrom(const Identity& id, G_XNADDR* x) {
++  std::memset(x, 0, sizeof(*x));
++  x->ina = id.local_ip;
++  x->inaOnline = id.public_ip;
++  x->wPortOnline = static_cast<uint16_t>(REXCVAR_GET(online_port) + MyPortOffset());
++  std::memcpy(x->abEnet, id.mac, 6);
++  x->sg_platform_type = 1;  // Xbox 360
++}
++
++uint32_t FillOwnXnAddr(void* guest_xnaddr) {
++  FillOwnXnAddrFrom(GetIdentity(), static_cast<G_XNADDR*>(guest_xnaddr));
++  return XNADDR_STATIC | XNADDR_GATEWAY | XNADDR_DNS | XNADDR_ONLINE;
++}
++
++uint32_t XnAddrToInAddr(const void* guest_xnaddr) {
++  const Identity g_id = GetIdentity();
++  std::lock_guard<std::mutex> lock(g_cache_mutex);
++  const auto* x = static_cast<const G_XNADDR*>(guest_xnaddr);
++  uint32_t ip;
++  const bool same_mac = std::memcmp(x->abEnet, g_id.mac, 6) == 0;
++  const bool same_ip = (x->ina && x->ina == g_id.local_ip) ||
++                       (!x->ina && x->inaOnline && x->inaOnline == g_id.public_ip);
++  if (same_mac && same_ip) {
++    ip = g_id.local_ip;  // nos mesmos
++  } else if (x->inaOnline && x->inaOnline == g_id.public_ip && x->ina) {
++    ip = x->ina;  // mesma rede local (mesmo IP publico): fala pelo IP local
++  } else if (x->inaOnline) {
++    ip = x->inaOnline;
++  } else {
++    ip = x->ina;
++  }
++  g_xnaddr_cache[ip] = *x;
++  if (!(same_mac && same_ip)) {
++    const int32_t off = static_cast<int32_t>(static_cast<uint16_t>(x->wPortOnline)) -
++                        REXCVAR_GET(online_port);
++    if (off >= 0 && off % kInstancePortStep == 0) g_peer_port_offset[ip] = off;
++  }
++  REXKRNL_INFO("[online] XNetXnAddrToInAddr(local={}, online={}, mac={}) -> {}",
++               IpToString(x->ina), IpToString(x->inaOnline), MacToString(x->abEnet),
++               IpToString(ip));
++  return ip;
++}
++
++void InAddrToXnAddr(uint32_t ip_raw, void* guest_xnaddr) {
++  const Identity g_id = GetIdentity();
++  std::lock_guard<std::mutex> lock(g_cache_mutex);
++  auto* x = static_cast<G_XNADDR*>(guest_xnaddr);
++  if (ip_raw == g_id.local_ip || ip_raw == g_id.public_ip) {
++    FillOwnXnAddrFrom(g_id, x);
++  } else if (auto it = g_xnaddr_cache.find(ip_raw); it != g_xnaddr_cache.end()) {
++    *x = it->second;
++  } else {
++    std::memset(x, 0, sizeof(*x));
++    x->ina = ip_raw;
++    x->inaOnline = ip_raw;
++    x->wPortOnline = static_cast<uint16_t>(REXCVAR_GET(online_port) + PeerOffsetLocked(ip_raw));
++    uint64_t h = Fnv1a64(&ip_raw, 4);
++    for (int i = 0; i < 6; i++) x->abEnet[i] = static_cast<uint8_t>(h >> (8 * i));
++    x->abEnet[0] = (x->abEnet[0] & 0xFE) | 0x02;
++    x->sg_platform_type = 1;
++  }
++  REXKRNL_INFO("[online] XNetInAddrToXnAddr({}) -> local={} online={}", IpToString(ip_raw),
++               IpToString(x->ina), IpToString(x->inaOnline));
++}
++
++uint64_t XnAddrToMachineId(const void* guest_xnaddr) {
++  const auto* x = static_cast<const G_XNADDR*>(guest_xnaddr);
++  return 0xFA00000000000000ull | (Fnv1a64(x->abEnet, 6) & 0x0000FFFFFFFFFFFFull);
++}
++
++// ---------------------------------------------------------------------------
++// Portas
++// ---------------------------------------------------------------------------
++static bool IsOwnIp(uint32_t ip_raw) {
++  const uint8_t* b = reinterpret_cast<const uint8_t*>(&ip_raw);
++  return b[0] == 127 || ip_raw == g_own_local_ip.load() || ip_raw == g_own_public_ip.load();
++}
++
++// Deslocamento de porta do jogo que esta em ip_raw (0 se desconhecido).
++static uint32_t PeerOffsetLocked(uint32_t ip_raw) {
++  if (auto it = g_peer_port_offset.find(ip_raw); it != g_peer_port_offset.end()) {
++    return it->second;
++  }
++  if (IsOwnIp(ip_raw)) {
++    // Outro jogo no mesmo PC: com duas instancias, e "a outra".
++    return MyPortOffset() ? 0 : kInstancePortStep;
++  }
++  return 0;
++}
++
++uint16_t ToHostBindPort(uint16_t guest_port) {
++  if (!guest_port) return 0;
++  const uint32_t host = guest_port + MyPortOffset();
++  static std::atomic<int> logged{0};
++  if (logged++ < 20) {
++    REXKRNL_INFO("[online] bind porta do jogo {} -> porta real {}", guest_port, host);
++  }
++  return static_cast<uint16_t>(host);
++}
++
++uint16_t ToHostSendPort(uint32_t ip_raw, uint16_t guest_port) {
++  if (!guest_port) return 0;
++  std::lock_guard<std::mutex> lock(g_cache_mutex);
++  return static_cast<uint16_t>(guest_port + PeerOffsetLocked(ip_raw));
++}
++
++uint16_t ToGuestRecvPort(uint32_t ip_raw, uint16_t host_port) {
++  std::lock_guard<std::mutex> lock(g_cache_mutex);
++  uint32_t off;
++  if (auto it = g_peer_port_offset.find(ip_raw); it != g_peer_port_offset.end()) {
++    off = it->second;
++  } else if (IsOwnIp(ip_raw)) {
++    // Outro jogo no mesmo PC mandou primeiro: deduz o deslocamento pela porta.
++    off = (host_port / kInstancePortStep) * kInstancePortStep;
++    if (off != MyPortOffset() || off == 0) {
++      g_peer_port_offset[ip_raw] = off;
++      REXKRNL_INFO("[online] jogo no mesmo PC detectado (porta {}): deslocamento {}", host_port,
++                   off);
++    }
++  } else {
++    off = 0;
++  }
++  return host_port >= off ? static_cast<uint16_t>(host_port - off) : host_port;
++}
++
++// ---------------------------------------------------------------------------
++// Sessoes
++// ---------------------------------------------------------------------------
++struct Member {
++  uint64_t xuid = 0;
++  uint32_t user_index = 0xFE;  // XUserIndexNone
++  bool is_private = false;
++  bool is_local = false;
++};
++
++struct Session {
++  uint32_t handle = 0;
++  uint32_t obj_ptr = 0;
++  bool created = false;
++  bool deleted = false;
++  bool is_host = false;
++  uint64_t id = 0;
++  uint32_t flags = 0;
++  uint32_t user_index = 0;
++  uint32_t max_public = 0, max_private = 0;
++  uint32_t avail_public = 0, avail_private = 0;
++  uint32_t state = 0;  // 0 lobby, 2 ingame, 3 reporting, 4 deleted
++  uint64_t nonce = 0;
++  G_XSESSION_INFO info{};
++  std::map<uint64_t, Member> members;
++};
++
++static std::map<uint32_t, Session> g_sessions;  // obj_ptr -> sessao
++static uint32_t g_next_handle = 0xCAFE0001;
++
++uint32_t CreateSessionHandle() {
++  std::lock_guard<std::mutex> lock(g_mutex);
++  uint32_t handle = g_next_handle++;
++  uint32_t obj = REX_KERNEL_MEMORY()->SystemHeapAlloc(4);
++  if (auto* p = Guest<rex::be<uint32_t>>(obj)) *p = handle;
++  Session s;
++  s.handle = handle;
++  s.obj_ptr = obj;
++  g_sessions[obj] = s;
++  REXKRNL_INFO("[online] XamSessionCreateHandle -> handle {:08X} obj {:08X}", handle, obj);
++  return handle;
++}
++
++uint32_t SessionObjectFromHandle(uint32_t handle) {
++  std::lock_guard<std::mutex> lock(g_mutex);
++  for (auto& [obj, s] : g_sessions) {
++    if (s.handle == handle) return obj;
++  }
++  return 0;
++}
++
++static Session* FindSession(uint32_t obj_ptr) {
++  auto it = g_sessions.find(obj_ptr);
++  return it == g_sessions.end() ? nullptr : &it->second;
++}
++
++static bool IsLive(const Session& s) { return (s.flags & kLiveFlags) != 0; }
++
++static std::string SessionPath(uint64_t id, const char* suffix = "") {
++  return "/title/" + TitleId() + "/sessions/" + Hex16(id) + suffix;
++}
++
++static void FillXnAddrFromServer(const json& sj, G_XNADDR* x) {
++  std::memset(x, 0, sizeof(*x));
++  x->inaOnline = IpFromString(JStr(sj, "hostAddress"));
++  x->ina = IpFromString(JStr(sj, "localAddress"));
++  if (!x->ina) x->ina = x->inaOnline;
++  x->wPortOnline = static_cast<uint16_t>(JU32(sj, "port"));
++  MacFromString(JStr(sj, "macAddress"), x->abEnet);
++  x->sg_platform_type = 1;
++}
++
++static void HostHeartbeatThread(uint64_t session_id) {
++  // Mantem a sessao viva no servidor enquanto ela existir.
++  while (true) {
++    std::this_thread::sleep_for(std::chrono::seconds(60));
++    {
++      std::lock_guard<std::mutex> lock(g_mutex);
++      bool alive = false;
++      for (auto& [obj, s] : g_sessions) {
++        if (s.id == session_id && s.is_host && s.created && !s.deleted) alive = true;
++      }
++      if (!alive) return;
++    }
++    Http("POST", SessionPath(session_id, "/heartbeat"), "{}");
++  }
++}
++
++static uint32_t SessionCreate(const G_XGI_SESSION_CREATE* d, const Identity& g_id) {
++  Session* s = FindSession(d->obj_ptr);
++  if (!s) return kInvalidArg;
++  if (s->created) return kFail;
++
++  s->flags = d->flags;
++  s->user_index = d->user_index;
++  s->max_public = s->avail_public = d->num_slots_public;
++  s->max_private = s->avail_private = d->num_slots_private;
++  s->state = 0;
++
++  auto* info = Guest<G_XSESSION_INFO>(d->session_info_ptr);
++  auto* nonce = Guest<rex::be<uint64_t>>(d->nonce_ptr);
++  if (!info) return kInvalidArg;
++
++  // Chave de troca "falsa" (os pacotes nao sao cifrados entre PCs).
++  for (int i = 0; i < 16; i++) info->keyExchangeKey[i] = static_cast<uint8_t>(i);
++
++  const bool host = (s->flags & kFlagHost) != 0 || s->flags == 0;
++  if (host) {
++    s->is_host = true;
++    s->nonce = Random64();
++    if (nonce) *nonce = s->nonce;
++    s->id = (static_cast<uint64_t>(IsLive(*s) ? kXnkidOnlinePeer : kXnkidSystemLink) << 56) |
++            (Random64() & 0x00FFFFFFFFFFFFFFull);
++    WriteXnkid(s->id, info->sessionID);
++    FillOwnXnAddrFrom(g_id, &info->hostAddress);
++
++    if (IsLive(*s)) {
++      json body = {{"sessionId", Hex16(s->id)},
++                   {"xuid", Hex16Upper(g_id.online_xuid)},
++                   {"title", "Soulcalibur IV"},
++                   {"mediaId", "00000000"},
++                   {"version", "1.0"},
++                   {"flags", s->flags},
++                   {"publicSlotsCount", s->max_public},
++                   {"privateSlotsCount", s->max_private},
++                   {"userIndex", s->user_index},
++                   {"hostAddress", IpToString(g_id.public_ip)},
++                   {"localAddress", IpToString(g_id.local_ip)},
++                   {"macAddress", MacToString(g_id.mac)},
++                   {"port", REXCVAR_GET(online_port) + (int32_t)MyPortOffset()}};
++      HttpResult r = Http("POST", "/title/" + TitleId() + "/sessions", body.dump());
++      REXKRNL_INFO("[online] Sessao criada (host) {:016X} flags={:08X} vagas={}+{} -> servidor {}",
++                   s->id, s->flags, s->max_public, s->max_private, r.status);
++      if (r.status != 201 && r.status != 200) {
++        REXKRNL_WARN("[online] Servidor recusou a sessao: {}", r.body);
++      } else {
++        std::thread(HostHeartbeatThread, s->id).detach();
++      }
++    } else {
++      REXKRNL_INFO("[online] Sessao local/system link criada {:016X} flags={:08X}", s->id,
++                   s->flags);
++    }
++  } else {
++    // Cliente: o jogo passa o XSESSION_INFO que veio da busca.
++    s->is_host = false;
++    s->id = ReadXnkid(info->sessionID);
++    if (IsLive(*s)) {
++      HttpResult r = Http("GET", SessionPath(s->id));
++      if (r.status == 200) {
++        FillXnAddrFromServer(ParseJson(r.body), &info->hostAddress);
++      }
++      REXKRNL_INFO("[online] Entrando na sessao {:016X} (host {} / {}) -> servidor {}", s->id,
++                   IpToString(info->hostAddress.inaOnline), IpToString(info->hostAddress.ina),
++                   r.status);
++    }
++  }
++
++  s->info = *info;
++  s->created = true;
++  return kOk;
++}
++
++static uint32_t SessionDelete(const G_XGI_SESSION_STATE* d) {
++  Session* s = FindSession(d->obj_ptr);
++  if (!s || !s->created) return kInvalidArg;
++  if (!s->deleted) {
++    s->deleted = true;
++    s->state = 4;
++    if (s->is_host && IsLive(*s)) {
++      HttpResult r = Http("DELETE", SessionPath(s->id));
++      REXKRNL_INFO("[online] Sessao apagada {:016X} -> servidor {}", s->id, r.status);
++    } else {
++      REXKRNL_INFO("[online] Sessao apagada {:016X}", s->id);
++    }
++  }
++  return kOk;
++}
++
++static uint32_t SessionJoinLeave(const G_XGI_SESSION_MANAGE* d, bool join, const Identity& g_id) {
++  Session* s = FindSession(d->obj_ptr);
++  if (!s || !s->created) return kInvalidArg;
++  const uint32_t count = d->array_count;
++  const bool local = static_cast<uint32_t>(d->xuid_array_ptr) == 0;
++  auto* xuids = Guest<rex::be<uint64_t>>(d->xuid_array_ptr);
++  auto* indices = Guest<rex::be<uint32_t>>(d->indices_array_ptr);
++  auto* priv = Guest<rex::be<uint32_t>>(d->private_slots_array_ptr);
++  if (!count || (local && !indices) || (!local && !xuids)) return kInvalidArg;
++
++  json xuid_list = json::array();
++  json priv_list = json::array();
++  for (uint32_t i = 0; i < count; i++) {
++    Member m;
++    if (local) {
++      m.user_index = indices[i];
++      m.xuid = m.user_index == 0 ? g_id.online_xuid : 0;
++      m.is_local = true;
++      if (!m.xuid) continue;  // so existe o jogador 1 logado
++    } else {
++      m.xuid = xuids[i];
++      m.is_local = (m.xuid == g_id.online_xuid);
++      if (m.is_local) m.user_index = 0;
++    }
++    m.is_private = priv ? (static_cast<uint32_t>(priv[i]) != 0) : false;
++
++    if (join) {
++      if (s->members.count(m.xuid)) continue;
++      if (m.is_private && s->avail_private > 0) {
++        s->avail_private--;
++      } else {
++        m.is_private = false;
++        if (s->avail_public > 0) s->avail_public--;
++      }
++      s->members[m.xuid] = m;
++    } else {
++      auto it = s->members.find(m.xuid);
++      if (it == s->members.end()) continue;
++      if (it->second.is_private) {
++        s->avail_private = (std::min)(s->max_private, s->avail_private + 1);
++      } else {
++        s->avail_public = (std::min)(s->max_public, s->avail_public + 1);
++      }
++      s->members.erase(it);
++    }
++    xuid_list.push_back(Hex16Upper(m.xuid));
++    priv_list.push_back(m.is_private);
++    REXKRNL_INFO("[online] {} {} {:016X} na sessao {:016X} (vagas publicas livres: {})",
++                 join ? "Entrou" : "Saiu", local ? "local" : "remoto", m.xuid, s->id,
++                 s->avail_public);
++  }
++
++  // Apenas o host atualiza a contagem de vagas no servidor.
++  if (s->is_host && IsLive(*s) && !xuid_list.empty()) {
++    json body = {{"xuids", xuid_list}};
++    if (join) body["privateSlots"] = priv_list;
++    Http("POST", SessionPath(s->id, join ? "/join" : "/leave"), body.dump());
++  }
++  return kOk;
++}
++
++static uint32_t SessionModify(const G_XGI_SESSION_MODIFY* d) {
++  Session* s = FindSession(d->obj_ptr);
++  if (!s || !s->created) return kInvalidArg;
++  const uint32_t used_public = s->max_public - s->avail_public;
++  const uint32_t used_private = s->max_private - s->avail_private;
++  s->flags = (s->flags & (kFlagHost)) | (d->flags & ~kFlagHost);
++  s->max_public = d->maxPublicSlots;
++  s->max_private = d->maxPrivateSlots;
++  s->avail_public = s->max_public > used_public ? s->max_public - used_public : 0;
++  s->avail_private = s->max_private > used_private ? s->max_private - used_private : 0;
++  if (s->is_host && IsLive(*s)) {
++    json body = {{"flags", s->flags},
++                 {"publicSlotsCount", s->max_public},
++                 {"privateSlotsCount", s->max_private}};
++    Http("POST", SessionPath(s->id, "/modify"), body.dump());
++  }
++  REXKRNL_INFO("[online] XSessionModify {:016X} flags={:08X} vagas={}+{}", s->id, s->flags,
++               s->max_public, s->max_private);
++  return kOk;
++}
++
++static uint32_t SessionDetails(const G_XGI_SESSION_DETAILS* d) {
++  Session* s = FindSession(d->obj_ptr);
++  if (!s || !s->created) return kInvalidArg;
++  auto* size_ptr = Guest<rex::be<uint32_t>>(d->details_buffer_size);
++  auto* out = Guest<G_XSESSION_LOCAL_DETAILS>(d->session_details_ptr);
++  if (!size_ptr || !out) return kInvalidArg;
++  const uint32_t buffer_size = *size_ptr;
++  if (buffer_size < sizeof(G_XSESSION_LOCAL_DETAILS)) return kInvalidArg;
++
++  std::memset(out, 0, sizeof(*out));
++  out->UserIndexHost = s->user_index;
++  out->GameType = 0;
++  out->GameMode = 0;
++  out->Flags = s->flags;
++  out->MaxPublicSlots = s->max_public;
++  out->MaxPrivateSlots = s->max_private;
++  const bool joinable = (s->flags & kFlagMatchmaking) && !s->deleted;
++  out->AvailablePublicSlots = joinable ? s->avail_public : 0;
++  out->AvailablePrivateSlots = joinable ? s->avail_private : 0;
++  out->eState = s->state;
++  out->Nonce = s->nonce;
++  out->sessionInfo = s->info;
++
++  const uint32_t max_members =
++      (buffer_size - sizeof(G_XSESSION_LOCAL_DETAILS)) / sizeof(G_XSESSION_MEMBER);
++  auto* members = reinterpret_cast<G_XSESSION_MEMBER*>(out + 1);
++  out->SessionMembers_ptr = d->session_details_ptr + sizeof(G_XSESSION_LOCAL_DETAILS);
++  uint32_t n = 0;
++  for (auto& [xuid, m] : s->members) {
++    if (n >= max_members) break;
++    members[n].OnlineXUID = m.xuid;
++    members[n].UserIndex = m.user_index;
++    members[n].Flags = m.is_private ? 1 : 0;
++    n++;
++  }
++  out->ActualMemberCount = static_cast<uint32_t>(s->members.size());
++  out->ReturnedMemberCount = n;
++  return kOk;
++}
++
++static void FillSearchResult(const json& sj, G_XSESSION_SEARCHRESULT* r) {
++  std::memset(r, 0, sizeof(*r));
++  WriteXnkid(ParseHex64(JStr(sj, "id")), r->info.sessionID);
++  FillXnAddrFromServer(sj, &r->info.hostAddress);
++  for (int i = 0; i < 16; i++) r->info.keyExchangeKey[i] = static_cast<uint8_t>(i);
++  r->open_public_slots = JU32(sj, "openPublicSlotsCount");
++  r->open_private_slots = JU32(sj, "openPrivateSlotsCount");
++  r->filled_public_slots = JU32(sj, "filledPublicSlotsCount");
++  r->filled_private_slots = JU32(sj, "filledPrivateSlotsCount");
++  // TODO: propriedades/contextos da sessao (nome do host, modo, rank...).
++  r->properties_count = 0;
++  r->contexts_count = 0;
++}
++
++// Escreve os resultados no formato SEARCH_RESULTS: cabecalho + array logo depois.
++static void WriteSearchResults(const std::vector<json>& sessions, uint32_t max_results,
++                               uint32_t results_buffer_size, uint32_t results_ptr) {
++  auto* header = Guest<rex::be<uint32_t>>(results_ptr);
++  if (!header || results_buffer_size < 8) return;
++  std::memset(header, 0, results_buffer_size);
++  const uint32_t fit = (results_buffer_size - 8) / sizeof(G_XSESSION_SEARCHRESULT);
++  const uint32_t count =
++      (std::min<uint32_t>)({max_results, fit, static_cast<uint32_t>(sessions.size())});
++  auto* results = reinterpret_cast<G_XSESSION_SEARCHRESULT*>(header + 2);
++  for (uint32_t i = 0; i < count; i++) FillSearchResult(sessions[i], &results[i]);
++  header[0] = count;
++  header[1] = results_ptr + 8;
++}
++
++static uint32_t SessionSearch(const G_XGI_SESSION_SEARCH* d, uint32_t num_users,
++                              const Identity& g_id) {
++  json body = {{"searchIndex", (uint32_t)d->proc_index},
++               {"resultsCount", (uint32_t)d->num_results},
++               {"numUsers", num_users},
++               {"searcher_xuid", Hex16Upper(g_id.online_xuid)},
++               {"filters", json::array()}};
++  HttpResult r = Http("POST", "/title/" + TitleId() + "/sessions/search", body.dump());
++  std::vector<json> sessions;
++  json arr = ParseJson(r.body);
++  if (arr.is_array()) {
++    for (auto& sj : arr) sessions.push_back(sj);
++  }
++  WriteSearchResults(sessions, d->num_results, d->results_buffer_size, d->search_results_ptr);
++  REXKRNL_INFO("[online] XSessionSearch(proc={}, max={}, props={}, ctx={}) -> {} sessao(oes), "
++               "servidor {}",
++               (uint32_t)d->proc_index, (uint32_t)d->num_results, (uint32_t)d->num_props,
++               (uint32_t)d->num_ctx, sessions.size(), r.status);
++  return kOk;
++}
++
++static uint32_t SessionSearchByIds(const G_XGI_SESSION_SEARCH_BYIDS* d) {
++  auto* ids = Guest<uint8_t>(d->session_ids_ptr);
++  std::vector<json> sessions;
++  for (uint32_t i = 0; ids && i < d->num_session_ids; i++) {
++    uint64_t id = ReadXnkid(ids + i * 8);
++    HttpResult r = Http("GET", SessionPath(id));
++    if (r.status == 200) sessions.push_back(ParseJson(r.body));
++  }
++  WriteSearchResults(sessions, d->num_session_ids, d->results_buffer_size, d->search_results_ptr);
++  REXKRNL_INFO("[online] XSessionSearchByIDs({}) -> {}", (uint32_t)d->num_session_ids,
++               sessions.size());
++  return kOk;
++}
++
++bool HandleXgiMessage(uint32_t message, uint32_t buffer_ptr, uint32_t buffer_length,
++                      uint32_t* result) {
++  switch (message) {
++    case 0x000B0010:  // XSessionCreate
++    case 0x000B0011:  // XSessionDelete
++    case 0x000B0012:  // XSessionJoin
++    case 0x000B0013:  // XSessionLeave
++    case 0x000B0014:  // XSessionStart
++    case 0x000B0015:  // XSessionEnd
++    case 0x000B0016:  // XSessionSearch
++    case 0x000B0018:  // XSessionModify
++    case 0x000B001B:  // XSessionSearchByIDs
++    case 0x000B001C:  // XSessionSearchEx
++    case 0x000B001D:  // XSessionGetDetails
++      break;
++    default:
++      return false;
++  }
++
++  RegisterPlayer();  // garante o registro antes de criar/buscar sessoes
++  const Identity id = GetIdentity();
++  std::lock_guard<std::mutex> lock(g_mutex);
++  void* buffer = Guest<void>(buffer_ptr);
++  if (!buffer) {
++    *result = kInvalidArg;
++    return true;
++  }
++
++  switch (message) {
++    case 0x000B0010:
++      *result = SessionCreate(static_cast<G_XGI_SESSION_CREATE*>(buffer), id);
++      break;
++    case 0x000B0011:
++      *result = SessionDelete(static_cast<G_XGI_SESSION_STATE*>(buffer));
++      break;
++    case 0x000B0012:
++      *result = SessionJoinLeave(static_cast<G_XGI_SESSION_MANAGE*>(buffer), true, id);
++      break;
++    case 0x000B0013:
++      *result = SessionJoinLeave(static_cast<G_XGI_SESSION_MANAGE*>(buffer), false, id);
++      break;
++    case 0x000B0014:
++    case 0x000B0015: {
++      auto* d = static_cast<G_XGI_SESSION_STATE*>(buffer);
++      Session* s = FindSession(d->obj_ptr);
++      if (s) s->state = (message == 0x000B0014) ? 2 : 3;
++      REXKRNL_INFO("[online] {} {:016X}", message == 0x000B0014 ? "XSessionStart" : "XSessionEnd",
++                   s ? s->id : 0);
++      *result = s ? kOk : kInvalidArg;
++      break;
++    }
++    case 0x000B0016:
++      *result = SessionSearch(static_cast<G_XGI_SESSION_SEARCH*>(buffer), 1, id);
++      break;
++    case 0x000B001C: {
++      auto* d = static_cast<G_XGI_SESSION_SEARCH*>(buffer);
++      uint32_t num_users = *reinterpret_cast<rex::be<uint32_t>*>(static_cast<uint8_t*>(buffer) +
++                                                                  sizeof(G_XGI_SESSION_SEARCH));
++      *result = SessionSearch(d, num_users ? num_users : 1, id);
++      break;
++    }
++    case 0x000B0018:
++      *result = SessionModify(static_cast<G_XGI_SESSION_MODIFY*>(buffer));
++      break;
++    case 0x000B001B:
++      *result = SessionSearchByIds(static_cast<G_XGI_SESSION_SEARCH_BYIDS*>(buffer));
++      break;
++    case 0x000B001D:
++      *result = SessionDetails(static_cast<G_XGI_SESSION_DETAILS*>(buffer));
++      break;
++  }
++  if (*result != kOk) {
++    REXKRNL_WARN("[online] Mensagem XGI {:08X} falhou: {:08X}", message, *result);
++  }
++  return true;
++}
++
++}  // namespace online
++}  // namespace xam
++}  // namespace kernel
++}  // namespace rex
+diff --git a/src/kernel/xam/sciv_online.h b/src/kernel/xam/sciv_online.h
+new file mode 100644
+index 0000000..b60053a
+--- /dev/null
++++ b/src/kernel/xam/sciv_online.h
+@@ -0,0 +1,60 @@
++/**
++ * SCIV Online - matchmaking do Soulcalibur IV no runtime do ReXGlue.
++ *
++ * Baseado na logica do Xenia Canary Netplay (AdrianCassar), reescrito para o
++ * runtime do ReXGlue e para o servidor sciv-server (API compativel com o
++ * Xenia-WebServices).
++ */
++#pragma once
++
++#include <cstdint>
++
++namespace rex {
++namespace kernel {
++namespace xam {
++namespace online {
++
++// --- Identidade -------------------------------------------------------------
++// XUID online (0009xxxxxxxxxxxx), diferente do XUID offline do perfil (que da
++// nome a pasta do save). Fica igual entre execucoes no mesmo PC.
++uint64_t OnlineXuid();
++// Gamertag (cvar online_gamertag; padrao = nome do usuario do Windows).
++const char* Gamertag();
++
++// --- Rede -------------------------------------------------------------------
++// Inicializa (detecta IP/MAC, consulta o servidor e registra o jogador).
++// Pode ser chamado varias vezes; so faz o trabalho uma vez.
++void EnsureStarted();
++
++// Preenche um XNADDR (0x24 bytes, memoria do jogo) com o endereco deste PC.
++// Retorna os flags de status de XNetGetTitleXnAddr.
++uint32_t FillOwnXnAddr(void* guest_xnaddr);
++// XNetXnAddrToInAddr: endereco "seguro" (IP real, ordem de rede) para um XNADDR.
++uint32_t XnAddrToInAddr(const void* guest_xnaddr);
++// XNetInAddrToXnAddr: caminho inverso (ip_raw em ordem de rede).
++void InAddrToXnAddr(uint32_t ip_raw, void* guest_xnaddr);
++// XNetXnAddrToMachineId
++uint64_t XnAddrToMachineId(const void* guest_xnaddr);
++
++// --- Portas (varias instancias do jogo no mesmo PC) ---------------------------
++// online_instance = N desloca todas as portas do jogo em N*10000, para dois
++// jogos rodarem no mesmo PC. Com N = 0 (normal) as portas nao mudam.
++// Portas em ordem do host (numero normal).
++uint16_t ToHostBindPort(uint16_t guest_port);
++uint16_t ToHostSendPort(uint32_t ip_raw, uint16_t guest_port);
++uint16_t ToGuestRecvPort(uint32_t ip_raw, uint16_t host_port);
++
++// --- Sessoes ----------------------------------------------------------------
++// XamSessionCreateHandle / XamSessionRefObjByHandle
++uint32_t CreateSessionHandle();
++uint32_t SessionObjectFromHandle(uint32_t handle);
++
++// Mensagens XGI de sessao (0x000B00xx). Retorna true se tratou a mensagem e
++// escreve o resultado em *result.
++bool HandleXgiMessage(uint32_t message, uint32_t buffer_ptr, uint32_t buffer_length,
++                      uint32_t* result);
++
++}  // namespace online
++}  // namespace xam
++}  // namespace kernel
++}  // namespace rex
+diff --git a/src/kernel/xam/xam_net.cpp b/src/kernel/xam/xam_net.cpp
+index 12cec94..d03e0a8 100644
+--- a/src/kernel/xam/xam_net.cpp
++++ b/src/kernel/xam/xam_net.cpp
+@@ -13,6 +13,7 @@
+ #pragma GCC diagnostic ignored "-Wunused-parameter"
+ 
+ #include <cstring>
++#include <thread>
+ 
+ #include <rex/chrono/clock.h>
+ #include <rex/kernel/xam/module.h>
+@@ -28,6 +29,18 @@
+ #include <rex/system/xsocket.h>
+ #include <rex/system/xthread.h>
+ #include <rex/system/xtypes.h>
++#include "sciv_online.h"
++#include <atomic>
++// SCIV online: diagnostic trace of every network call (first 50 calls of each).
++#define REXNET_TRACE(name)                                                       \
++  do {                                                                           \
++    static std::atomic<int> rexnet_calls_{0};                                    \
++    int rexnet_n_ = ++rexnet_calls_;                                             \
++    if (rexnet_n_ <= 50)                                                         \
++      REXKRNL_INFO("[net] {} (chamada #{})", name, rexnet_n_);                   \
++    else if (rexnet_n_ == 51)                                                    \
++      REXKRNL_INFO("[net] {} (mais chamadas omitidas)", name);                   \
++  } while (0)
+ 
+ #if REX_PLATFORM_WIN32
+ // NOTE: must be included last as it expects windows.h to already be included.
+@@ -179,11 +192,19 @@ struct XNetStartupParams {
+ XNetStartupParams xnet_startup_params = {};
+ 
+ u32 NetDll_XNetStartup_entry(u32 caller, ppc_ptr_t<XNetStartupParams> params) {
++  REXNET_TRACE("NetDll_XNetStartup");
+   if (params) {
+     assert_true(params->cfgSizeOfStruct == sizeof(XNetStartupParams));
+     std::memcpy(&xnet_startup_params, params, sizeof(XNetStartupParams));
+   }
+ 
++  // SCIV Online: detecta IP/MAC e registra o jogador no servidor (sem travar o jogo).
++  static bool online_started = false;
++  if (!online_started) {
++    online_started = true;
++    std::thread([] { online::EnsureStarted(); }).detach();
++  }
++
+   auto xam = REX_KERNEL_STATE()->GetKernelModule<XamModule>("xam.xex");
+ 
+   /*
+@@ -199,6 +220,7 @@ u32 NetDll_XNetStartup_entry(u32 caller, ppc_ptr_t<XNetStartupParams> params) {
+ }
+ 
+ u32 NetDll_XNetCleanup_entry(u32 caller, mapped_void params) {
++  REXNET_TRACE("NetDll_XNetCleanup");
+   auto xam = REX_KERNEL_STATE()->GetKernelModule<XamModule>("xam.xex");
+   // auto xnet = xam->xnet();
+   // xam->set_xnet(nullptr);
+@@ -211,6 +233,7 @@ u32 NetDll_XNetCleanup_entry(u32 caller, mapped_void params) {
+ 
+ u32 NetDll_XNetGetOpt_entry(u32 one, u32 option_id, mapped_void buffer_ptr,
+                             mapped_u32 buffer_size) {
++  REXNET_TRACE("NetDll_XNetGetOpt");
+   assert_true(one == 1);
+   switch (option_id) {
+     case 1:
+@@ -227,6 +250,7 @@ u32 NetDll_XNetGetOpt_entry(u32 one, u32 option_id, mapped_void buffer_ptr,
+ }
+ 
+ u32 NetDll_XNetRandom_entry(u32 caller, mapped_void buffer_ptr, u32 length) {
++  REXNET_TRACE("NetDll_XNetRandom");
+   // For now, constant values.
+   // This makes replicating things easier.
+   std::memset(buffer_ptr, 0xBB, length);
+@@ -235,6 +259,7 @@ u32 NetDll_XNetRandom_entry(u32 caller, mapped_void buffer_ptr, u32 length) {
+ }
+ 
+ u32 NetDll_WSAStartup_entry(u32 caller, u16 version, ppc_ptr_t<X_WSADATA> data_ptr) {
++  REXNET_TRACE("NetDll_WSAStartup");
+ // TODO(benvanik): abstraction layer needed.
+ #if REX_PLATFORM_WIN32
+   WSADATA wsaData;
+@@ -283,11 +308,13 @@ u32 NetDll_WSAStartup_entry(u32 caller, u16 version, ppc_ptr_t<X_WSADATA> data_p
+ }
+ 
+ u32 NetDll_WSACleanup_entry(u32 caller) {
++  REXNET_TRACE("NetDll_WSACleanup");
+   // This does nothing. Xenia needs WSA running.
+   return 0;
+ }
+ 
+ u32 NetDll_WSAGetLastError_entry() {
++  REXNET_TRACE("NetDll_WSAGetLastError");
+   return XThread::GetLastError();
+ }
+ 
+@@ -296,6 +323,7 @@ u32 NetDll_WSARecvFrom_entry(u32 caller, u32 socket, ppc_ptr_t<XWSABUF> buffers_
+                              ppc_ptr_t<XSOCKADDR_IN> from_addr,
+                              ppc_ptr_t<XWSAOVERLAPPED> overlapped_ptr,
+                              mapped_void completion_routine_ptr) {
++  REXNET_TRACE("NetDll_WSARecvFrom");
+   if (overlapped_ptr) {
+     // auto evt = REX_KERNEL_OBJECTS()->LookupObject<XEvent>(
+     //    overlapped_ptr->event_handle);
+@@ -316,6 +344,7 @@ u32 NetDll_WSASendTo_entry(u32 caller, u32 socket_handle, ppc_ptr_t<XWSABUF> buf
+                            u32 num_buffers, mapped_u32 num_bytes_sent, u32 flags,
+                            ppc_ptr_t<XSOCKADDR_IN> to_ptr, u32 to_len,
+                            ppc_ptr_t<XWSAOVERLAPPED> overlapped, mapped_void completion_routine) {
++  REXNET_TRACE("NetDll_WSASendTo");
+   assert(!overlapped);
+   assert(!completion_routine);
+ 
+@@ -351,6 +380,7 @@ u32 NetDll_WSASendTo_entry(u32 caller, u32 socket_handle, ppc_ptr_t<XWSABUF> buf
+ 
+ u32 NetDll_WSAWaitForMultipleEvents_entry(u32 num_events, mapped_u32 events, u32 wait_all,
+                                           u32 timeout, u32 alertable) {
++  REXNET_TRACE("NetDll_WSAWaitForMultipleEvents");
+   if (num_events > 64) {
+     XThread::SetLastError(87);  // ERROR_INVALID_PARAMETER
+     return ~0u;
+@@ -373,12 +403,14 @@ u32 NetDll_WSAWaitForMultipleEvents_entry(u32 num_events, mapped_u32 events, u32
+ }
+ 
+ u32 NetDll_WSACreateEvent_entry() {
++  REXNET_TRACE("NetDll_WSACreateEvent");
+   XEvent* ev = new XEvent(REX_KERNEL_STATE());
+   ev->Initialize(true, false);
+   return ev->handle();
+ }
+ 
+ u32 NetDll_WSACloseEvent_entry(u32 event_handle) {
++  REXNET_TRACE("NetDll_WSACloseEvent");
+   X_STATUS result = REX_KERNEL_OBJECTS()->ReleaseHandle(event_handle);
+   if (XFAILED(result)) {
+     uint32_t error = xboxkrnl::xeRtlNtStatusToDosError(result);
+@@ -389,6 +421,7 @@ u32 NetDll_WSACloseEvent_entry(u32 event_handle) {
+ }
+ 
+ u32 NetDll_WSAResetEvent_entry(u32 event_handle) {
++  REXNET_TRACE("NetDll_WSAResetEvent");
+   X_STATUS result = xboxkrnl::xeNtClearEvent(event_handle);
+   if (XFAILED(result)) {
+     uint32_t error = xboxkrnl::xeRtlNtStatusToDosError(result);
+@@ -399,6 +432,7 @@ u32 NetDll_WSAResetEvent_entry(u32 event_handle) {
+ }
+ 
+ u32 NetDll_WSASetEvent_entry(u32 event_handle) {
++  REXNET_TRACE("NetDll_WSASetEvent");
+   X_STATUS result = xboxkrnl::xeNtSetEvent(event_handle, nullptr);
+   if (XFAILED(result)) {
+     uint32_t error = xboxkrnl::xeRtlNtStatusToDosError(result);
+@@ -432,43 +466,29 @@ struct XnAddrStatus {
+ };
+ 
+ u32 NetDll_XNetGetTitleXnAddr_entry(u32 caller, ppc_ptr_t<XNADDR> addr_ptr) {
+-  // Just return a loopback address atm.
+-  addr_ptr->ina.s_addr = htonl(INADDR_LOOPBACK);
+-  addr_ptr->inaOnline.s_addr = 0;
+-  addr_ptr->wPortOnline = 0;
+-
+-  // TODO(gibbed): A proper mac address.
+-  // RakNet's 360 version appears to depend on abEnet to create "random" 64-bit
+-  // numbers. A zero value will cause RakPeer::Startup to fail. This causes
+-  // 58411436 to crash on startup.
+-  // The 360-specific code is scrubbed from the RakNet repo, but there's still
+-  // traces of what it's doing which match the game code.
+-  // https://github.com/facebookarchive/RakNet/blob/master/Source/RakPeer.cpp#L382
+-  // https://github.com/facebookarchive/RakNet/blob/master/Source/RakPeer.cpp#L4527
+-  // https://github.com/facebookarchive/RakNet/blob/master/Source/RakPeer.cpp#L4467
+-  // "Mac address is a poor solution because you can't have multiple connections
+-  // from the same system"
+-  std::memset(addr_ptr->abEnet, 0xCC, 6);
+-
+-  std::memset(addr_ptr->abOnline, 0, 20);
+-
+-  return XnAddrStatus::XNET_GET_XNADDR_STATIC;
++  REXNET_TRACE("NetDll_XNetGetTitleXnAddr");
++  // SCIV Online: IP local + IP publico + MAC reais deste PC.
++  return online::FillOwnXnAddr(addr_ptr);
+ }
+ 
+ u32 NetDll_XNetGetDebugXnAddr_entry(u32 caller, ppc_ptr_t<XNADDR> addr_ptr) {
++  REXNET_TRACE("NetDll_XNetGetDebugXnAddr");
+   addr_ptr.Zero();
+ 
+   // XNET_GET_XNADDR_NONE causes caller to gracefully return.
+   return XnAddrStatus::XNET_GET_XNADDR_NONE;
+ }
+ 
+-u32 NetDll_XNetXnAddrToMachineId_entry(u32 caller, ppc_ptr_t<XNADDR> addr_ptr, mapped_u32 id_ptr) {
+-  // Tell the caller we're not signed in to live (non-zero ret)
+-  return 1;
++u32 NetDll_XNetXnAddrToMachineId_entry(u32 caller, ppc_ptr_t<XNADDR> addr_ptr, mapped_u64 id_ptr) {
++  REXNET_TRACE("NetDll_XNetXnAddrToMachineId");
++  if (!addr_ptr || !id_ptr) return 0x2726;  // WSAEINVAL
++  *id_ptr = online::XnAddrToMachineId(addr_ptr);  // SCIV Online
++  return 0;
+ }
+ 
+ void NetDll_XNetInAddrToString_entry(u32 caller, u32 in_addr, mapped_string string_out,
+                                      u32 string_size) {
++  REXNET_TRACE("NetDll_XNetInAddrToString");
+   rex::string::rex_strcpy(string_out, string_size, "666.666.666.666");
+ }
+ 
+@@ -476,19 +496,45 @@ void NetDll_XNetInAddrToString_entry(u32 caller, u32 in_addr, mapped_string stri
+ // subsequent socket calls (like a handle to a XNet address)
+ u32 NetDll_XNetXnAddrToInAddr_entry(u32 caller, ppc_ptr_t<XNADDR> xn_addr, mapped_void xid,
+                                     mapped_void in_addr) {
+-  return 1;
++  REXNET_TRACE("NetDll_XNetXnAddrToInAddr");
++  if (!xn_addr || !in_addr) return 0x2726;  // WSAEINVAL
++  // SCIV Online: o endereco "seguro" e o IP real do outro PC (ordem de rede).
++  uint32_t ip = online::XnAddrToInAddr(xn_addr);
++  std::memcpy(in_addr, &ip, 4);
++  return 0;
+ }
+ 
+ // Does the reverse of the above.
+ // FIXME: Arguments may not be correct.
+-u32 NetDll_XNetInAddrToXnAddr_entry(u32 caller, mapped_void in_addr, ppc_ptr_t<XNADDR> xn_addr,
++u32 NetDll_XNetInAddrToXnAddr_entry(u32 caller, u32 in_addr_value, ppc_ptr_t<XNADDR> xn_addr,
+                                     mapped_void xid) {
+-  return 1;
++  REXNET_TRACE("NetDll_XNetInAddrToXnAddr");
++  if (xid) std::memset(xid, 0, 8);
++  if (!xn_addr) return 0x2726;  // WSAEINVAL
++  // SCIV Online: in_addr chega por valor (logico); converte para ordem de rede.
++  online::InAddrToXnAddr(htonl(static_cast<uint32_t>(in_addr_value)), xn_addr);
++  return 0;
++}
++
++// SCIV Online: chaves de sessao. Os pacotes nao sao cifrados entre PCs, entao
++// registrar/remover chaves sempre funciona.
++u32 NetDll_XNetRegisterKey_entry(u32 caller, mapped_void xnkid, mapped_void xnkey) {
++  REXNET_TRACE("NetDll_XNetRegisterKey");
++  return 0;
++}
++u32 NetDll_XNetUnregisterKey_entry(u32 caller, mapped_void xnkid) {
++  REXNET_TRACE("NetDll_XNetUnregisterKey");
++  return 0;
++}
++u32 NetDll_XNetUnregisterInAddr_entry(u32 caller, u32 in_addr_value) {
++  REXNET_TRACE("NetDll_XNetUnregisterInAddr");
++  return 0;
+ }
+ 
+ // https://www.google.com/patents/WO2008112448A1?cl=en
+ // Reserves a port for use by system link
+ u32 NetDll_XNetSetSystemLinkPort_entry(u32 caller, u32 port) {
++  REXNET_TRACE("NetDll_XNetSetSystemLinkPort");
+   return 1;
+ }
+ 
+@@ -502,10 +548,12 @@ struct XEthernetStatus {
+ };
+ 
+ u32 NetDll_XNetGetEthernetLinkStatus_entry(u32 caller) {
++  REXNET_TRACE("NetDll_XNetGetEthernetLinkStatus");
+   return 0;
+ }
+ 
+ u32 NetDll_XNetDnsLookup_entry(u32 caller, mapped_string host, u32 event_handle, mapped_u32 pdns) {
++  REXNET_TRACE("NetDll_XNetDnsLookup");
+   // TODO(gibbed): actually implement this
+   if (pdns) {
+     auto dns_guest = REX_KERNEL_MEMORY()->SystemHeapAlloc(sizeof(XNDNS));
+@@ -522,6 +570,7 @@ u32 NetDll_XNetDnsLookup_entry(u32 caller, mapped_string host, u32 event_handle,
+ }
+ 
+ u32 NetDll_XNetDnsRelease_entry(u32 caller, ppc_ptr_t<XNDNS> dns) {
++  REXNET_TRACE("NetDll_XNetDnsRelease");
+   if (!dns) {
+     return X_STATUS_INVALID_PARAMETER;
+   }
+@@ -530,6 +579,7 @@ u32 NetDll_XNetDnsRelease_entry(u32 caller, ppc_ptr_t<XNDNS> dns) {
+ }
+ 
+ u32 NetDll_XNetQosServiceLookup_entry(u32 caller, u32 flags, u32 event_handle, mapped_u32 pqos) {
++  REXNET_TRACE("NetDll_XNetQosServiceLookup");
+   // Set pqos as some games will try accessing it despite non-successful result
+   if (pqos) {
+     auto qos_guest = REX_KERNEL_MEMORY()->SystemHeapAlloc(sizeof(XNQOS));
+@@ -546,6 +596,7 @@ u32 NetDll_XNetQosServiceLookup_entry(u32 caller, u32 flags, u32 event_handle, m
+ }
+ 
+ u32 NetDll_XNetQosRelease_entry(u32 caller, ppc_ptr_t<XNQOS> qos) {
++  REXNET_TRACE("NetDll_XNetQosRelease");
+   if (!qos) {
+     return X_STATUS_INVALID_PARAMETER;
+   }
+@@ -555,10 +606,12 @@ u32 NetDll_XNetQosRelease_entry(u32 caller, ppc_ptr_t<XNQOS> qos) {
+ 
+ u32 NetDll_XNetQosListen_entry(u32 caller, mapped_void id, mapped_void data, u32 data_size, u32 r7,
+                                u32 flags) {
++  REXNET_TRACE("NetDll_XNetQosListen");
+   return X_ERROR_FUNCTION_FAILED;
+ }
+ 
+ u32 NetDll_inet_addr_entry(mapped_string addr_ptr) {
++  REXNET_TRACE("NetDll_inet_addr");
+   if (!addr_ptr) {
+     return -1;
+   }
+@@ -575,6 +628,7 @@ u32 NetDll_inet_addr_entry(mapped_string addr_ptr) {
+ }
+ 
+ u32 NetDll_socket_entry(u32 caller, u32 af, u32 type, u32 protocol) {
++  REXNET_TRACE("NetDll_socket");
+   XSocket* socket = new XSocket(REX_KERNEL_STATE());
+   X_STATUS result =
+       socket->Initialize(XSocket::AddressFamily((uint32_t)af), XSocket::Type((uint32_t)type),
+@@ -592,6 +646,7 @@ u32 NetDll_socket_entry(u32 caller, u32 af, u32 type, u32 protocol) {
+ }
+ 
+ u32 NetDll_closesocket_entry(u32 caller, u32 socket_handle) {
++  REXNET_TRACE("NetDll_closesocket");
+   auto socket = REX_KERNEL_OBJECTS()->LookupObject<XSocket>(socket_handle);
+   if (!socket) {
+     // WSAENOTSOCK
+@@ -607,6 +662,7 @@ u32 NetDll_closesocket_entry(u32 caller, u32 socket_handle) {
+ }
+ 
+ i32 NetDll_shutdown_entry(u32 caller, u32 socket_handle, i32 how) {
++  REXNET_TRACE("NetDll_shutdown");
+   auto socket = REX_KERNEL_OBJECTS()->LookupObject<XSocket>(socket_handle);
+   if (!socket) {
+     // WSAENOTSOCK
+@@ -628,6 +684,7 @@ i32 NetDll_shutdown_entry(u32 caller, u32 socket_handle, i32 how) {
+ 
+ u32 NetDll_setsockopt_entry(u32 caller, u32 socket_handle, u32 level, u32 optname,
+                             mapped_void optval_ptr, u32 optlen) {
++  REXNET_TRACE("NetDll_setsockopt");
+   auto socket = REX_KERNEL_OBJECTS()->LookupObject<XSocket>(socket_handle);
+   if (!socket) {
+     // WSAENOTSOCK
+@@ -640,6 +697,7 @@ u32 NetDll_setsockopt_entry(u32 caller, u32 socket_handle, u32 level, u32 optnam
+ }
+ 
+ u32 NetDll_ioctlsocket_entry(u32 caller, u32 socket_handle, u32 cmd, mapped_void arg_ptr) {
++  REXNET_TRACE("NetDll_ioctlsocket");
+   auto socket = REX_KERNEL_OBJECTS()->LookupObject<XSocket>(socket_handle);
+   if (!socket) {
+     // WSAENOTSOCK
+@@ -658,6 +716,7 @@ u32 NetDll_ioctlsocket_entry(u32 caller, u32 socket_handle, u32 cmd, mapped_void
+ }
+ 
+ u32 NetDll_bind_entry(u32 caller, u32 socket_handle, ppc_ptr_t<XSOCKADDR_IN> name, u32 namelen) {
++  REXNET_TRACE("NetDll_bind");
+   auto socket = REX_KERNEL_OBJECTS()->LookupObject<XSocket>(socket_handle);
+   if (!socket) {
+     // WSAENOTSOCK
+@@ -676,6 +735,7 @@ u32 NetDll_bind_entry(u32 caller, u32 socket_handle, ppc_ptr_t<XSOCKADDR_IN> nam
+ }
+ 
+ u32 NetDll_connect_entry(u32 caller, u32 socket_handle, ppc_ptr_t<XSOCKADDR> name, u32 namelen) {
++  REXNET_TRACE("NetDll_connect");
+   auto socket = REX_KERNEL_OBJECTS()->LookupObject<XSocket>(socket_handle);
+   if (!socket) {
+     // WSAENOTSOCK
+@@ -694,6 +754,7 @@ u32 NetDll_connect_entry(u32 caller, u32 socket_handle, ppc_ptr_t<XSOCKADDR> nam
+ }
+ 
+ u32 NetDll_listen_entry(u32 caller, u32 socket_handle, i32 backlog) {
++  REXNET_TRACE("NetDll_listen");
+   auto socket = REX_KERNEL_OBJECTS()->LookupObject<XSocket>(socket_handle);
+   if (!socket) {
+     // WSAENOTSOCK
+@@ -712,6 +773,7 @@ u32 NetDll_listen_entry(u32 caller, u32 socket_handle, i32 backlog) {
+ 
+ u32 NetDll_accept_entry(u32 caller, u32 socket_handle, ppc_ptr_t<XSOCKADDR> addr_ptr,
+                         mapped_u32 addrlen_ptr) {
++  REXNET_TRACE("NetDll_accept");
+   if (!addr_ptr) {
+     // WSAEFAULT
+     XThread::SetLastError(0x271E);
+@@ -794,6 +856,7 @@ struct host_set {
+ i32 NetDll_select_entry(i32 caller, i32 nfds, ppc_ptr_t<x_fd_set> readfds,
+                         ppc_ptr_t<x_fd_set> writefds, ppc_ptr_t<x_fd_set> exceptfds,
+                         mapped_void timeout_ptr) {
++  REXNET_TRACE("NetDll_select");
+   host_set host_readfds = {};
+   fd_set native_readfds = {};
+   if (readfds) {
+@@ -841,6 +904,7 @@ i32 NetDll_select_entry(i32 caller, i32 nfds, ppc_ptr_t<x_fd_set> readfds,
+ }
+ 
+ u32 NetDll_recv_entry(u32 caller, u32 socket_handle, mapped_void buf_ptr, u32 buf_len, u32 flags) {
++  REXNET_TRACE("NetDll_recv");
+   auto socket = REX_KERNEL_OBJECTS()->LookupObject<XSocket>(socket_handle);
+   if (!socket) {
+     // WSAENOTSOCK
+@@ -853,6 +917,7 @@ u32 NetDll_recv_entry(u32 caller, u32 socket_handle, mapped_void buf_ptr, u32 bu
+ 
+ u32 NetDll_recvfrom_entry(u32 caller, u32 socket_handle, mapped_void buf_ptr, u32 buf_len,
+                           u32 flags, ppc_ptr_t<XSOCKADDR_IN> from_ptr, mapped_u32 fromlen_ptr) {
++  REXNET_TRACE("NetDll_recvfrom");
+   auto socket = REX_KERNEL_OBJECTS()->LookupObject<XSocket>(socket_handle);
+   if (!socket) {
+     // WSAENOTSOCK
+@@ -892,6 +957,7 @@ u32 NetDll_recvfrom_entry(u32 caller, u32 socket_handle, mapped_void buf_ptr, u3
+ }
+ 
+ u32 NetDll_send_entry(u32 caller, u32 socket_handle, mapped_void buf_ptr, u32 buf_len, u32 flags) {
++  REXNET_TRACE("NetDll_send");
+   auto socket = REX_KERNEL_OBJECTS()->LookupObject<XSocket>(socket_handle);
+   if (!socket) {
+     // WSAENOTSOCK
+@@ -904,6 +970,7 @@ u32 NetDll_send_entry(u32 caller, u32 socket_handle, mapped_void buf_ptr, u32 bu
+ 
+ u32 NetDll_sendto_entry(u32 caller, u32 socket_handle, mapped_void buf_ptr, u32 buf_len, u32 flags,
+                         ppc_ptr_t<XSOCKADDR_IN> to_ptr, u32 to_len) {
++  REXNET_TRACE("NetDll_sendto");
+   auto socket = REX_KERNEL_OBJECTS()->LookupObject<XSocket>(socket_handle);
+   if (!socket) {
+     // WSAENOTSOCK
+@@ -916,6 +983,7 @@ u32 NetDll_sendto_entry(u32 caller, u32 socket_handle, mapped_void buf_ptr, u32
+ }
+ 
+ u32 NetDll___WSAFDIsSet_entry(u32 socket_handle, ppc_ptr_t<x_fd_set> fd_set) {
++  REXNET_TRACE("NetDll___WSAFDIsSet");
+   const uint8_t max_fd_count = std::min((uint32_t)fd_set->fd_count, uint32_t(64));
+   for (uint8_t i = 0; i < max_fd_count; i++) {
+     if (fd_set->fd_array[i] == socket_handle) {
+@@ -926,6 +994,7 @@ u32 NetDll___WSAFDIsSet_entry(u32 socket_handle, ppc_ptr_t<x_fd_set> fd_set) {
+ }
+ 
+ void NetDll_WSASetLastError_entry(u32 error_code) {
++  REXNET_TRACE("NetDll_WSASetLastError");
+   XThread::SetLastError(error_code);
+ }
+ 
+@@ -1037,14 +1106,14 @@ REX_EXPORT_STUB(__imp__NetDll_XNetGetXnAddrPlatform);
+ REX_EXPORT_STUB(__imp__NetDll_XNetInAddrToServer);
+ REX_EXPORT_STUB(__imp__NetDll_XNetQosGetListenStats);
+ REX_EXPORT_STUB(__imp__NetDll_XNetQosLookup);
+-REX_EXPORT_STUB(__imp__NetDll_XNetRegisterKey);
++REX_EXPORT(__imp__NetDll_XNetRegisterKey, rex::kernel::xam::NetDll_XNetRegisterKey_entry);
+ REX_EXPORT_STUB(__imp__NetDll_XNetReplaceKey);
+ REX_EXPORT_STUB(__imp__NetDll_XNetServerToInAddr);
+ REX_EXPORT_STUB(__imp__NetDll_XNetSetOpt);
+ REX_EXPORT_STUB(__imp__NetDll_XNetStartupEx);
+ REX_EXPORT_STUB(__imp__NetDll_XNetTsAddrToInAddr);
+-REX_EXPORT_STUB(__imp__NetDll_XNetUnregisterInAddr);
+-REX_EXPORT_STUB(__imp__NetDll_XNetUnregisterKey);
++REX_EXPORT(__imp__NetDll_XNetUnregisterInAddr, rex::kernel::xam::NetDll_XNetUnregisterInAddr_entry);
++REX_EXPORT(__imp__NetDll_XNetUnregisterKey, rex::kernel::xam::NetDll_XNetUnregisterKey_entry);
+ REX_EXPORT_STUB(__imp__NetDll_XmlDownloadContinue);
+ REX_EXPORT_STUB(__imp__NetDll_XmlDownloadGetParseTime);
+ REX_EXPORT_STUB(__imp__NetDll_XmlDownloadGetReceivedDataSize);
+diff --git a/src/kernel/xam/xam_user.cpp b/src/kernel/xam/xam_user.cpp
+index a016440..afef1b2 100644
+--- a/src/kernel/xam/xam_user.cpp
++++ b/src/kernel/xam/xam_user.cpp
+@@ -12,6 +12,7 @@
+ // Disable warnings about unused parameters for kernel functions
+ #pragma GCC diagnostic ignored "-Wunused-parameter"
+ 
++#include "sciv_online.h"
+ #include <cstring>
+ 
+ #include <rex/cvar.h>
+@@ -49,8 +50,10 @@ i32 XamUserGetXUID_entry(u32 user_index, u32 type_mask, mapped_u64 xuid_ptr) {
+       const auto& user_profile = REX_KERNEL_STATE()->user_profile();
+       auto type = user_profile->type() & type_mask;
+       if (type & (2 | 4)) {
+-        // maybe online profile?
+-        xuid = user_profile->xuid();
++        // SCIV Online: perfil conectado ao Live -> XUID online, unico por jogador
++        // (o jogo manda esse XUID para os outros jogadores na partida). O XUID
++        // offline continua dando nome a pasta do save.
++        xuid = online::OnlineXuid();
+         result = X_E_SUCCESS;
+       } else if (type & 1) {
+         // maybe offline profile?
+@@ -62,6 +65,14 @@ i32 XamUserGetXUID_entry(u32 user_index, u32 type_mask, mapped_u64 xuid_ptr) {
+     result = X_E_INVALIDARG;
+   }
+   *xuid_ptr = xuid;
++  {  // SCIV Online: diagnostico (quais XUIDs o jogo pede)
++    static int logged = 0;
++    if (logged < 30) {
++      logged++;
++      REXKRNL_INFO("[online] XamUserGetXUID(user={}, mask={}) -> {:016X}",
++                   static_cast<uint32_t>(user_index), static_cast<uint32_t>(type_mask), xuid);
++    }
++  }
+   return result;
+ }
+ 
+@@ -73,6 +84,7 @@ u32 XamUserGetSigninState_entry(u32 user_index) {
+       signin_state = user_profile->signin_state();
+     }
+   }
++  REXKRNL_INFO("[online] XamUserGetSigninState(user={}) -> {}", static_cast<uint32_t>(user_index), signin_state);
+   return signin_state;
+ }
+ 
+@@ -97,9 +109,13 @@ i32 XamUserGetSigninInfo_entry(u32 user_index, u32 flags, ppc_ptr_t<X_USER_SIGNI
+   }
+ 
+   const auto& user_profile = REX_KERNEL_STATE()->user_profile();
+-  info->xuid = user_profile->xuid();
++  // SCIV Online: flags=2 pede o XUID online; o nome vira a gamertag online.
++  info->xuid = (flags & 2) ? online::OnlineXuid() : user_profile->xuid();
+   info->signin_state = user_profile->signin_state();
+-  rex::string::util_copy_truncating(info->name, user_profile->name(), rex::countof(info->name));
++  rex::string::util_copy_truncating(info->name, std::string(online::Gamertag()),
++                                    rex::countof(info->name));
++  REXKRNL_INFO("[online] XamUserGetSigninInfo(user={}, flags={:08X}) -> state={}, xuid={:016X}",
++               static_cast<uint32_t>(user_index), static_cast<uint32_t>(flags), user_profile->signin_state(), user_profile->xuid());
+   return X_E_SUCCESS;
+ }
+ 
+@@ -112,8 +128,7 @@ u32 XamUserGetName_entry(u32 user_index, mapped_string buffer, u32 buffer_len) {
+     return X_E_NO_SUCH_USER;
+   }
+ 
+-  const auto& user_profile = REX_KERNEL_STATE()->user_profile();
+-  const auto& user_name = user_profile->name();
++  const std::string user_name = online::Gamertag();  // SCIV Online
+   rex::string::util_copy_truncating(buffer, user_name, std::min(buffer_len, uint32_t(16)));
+   return X_E_SUCCESS;
+ }
+@@ -131,8 +146,7 @@ u32 XamUserGetGamerTag_entry(u32 user_index, mapped_wstring buffer, u32 buffer_l
+     return X_E_INVALIDARG;
+   }
+ 
+-  const auto& user_profile = REX_KERNEL_STATE()->user_profile();
+-  auto user_name = rex::string::to_utf16(user_profile->name());
++  auto user_name = rex::string::to_utf16(std::string(online::Gamertag()));  // SCIV Online
+   rex::string::util_copy_and_swap_truncating(buffer, user_name, std::min(buffer_len, uint32_t(16)));
+   return X_E_SUCCESS;
+ }
+@@ -382,8 +396,10 @@ u32 XamUserCheckPrivilege_entry(u32 user_index, u32 mask, mapped_u32 out_value)
+     }
+   }
+ 
+-  // If we deny everything, games should hopefully not try to do stuff.
+-  *out_value = 0;
++  // SCIV online: grant every privilege (multiplayer, communications...) so the
++  // game opens the Xbox LIVE menu. Original code denied everything.
++  *out_value = 1;
++  REXKRNL_INFO("[online] XamUserCheckPrivilege(user={}, mask={}) -> granted", static_cast<uint32_t>(user_index), static_cast<uint32_t>(mask));
+   return X_ERROR_SUCCESS;
+ }
+ 
+@@ -681,17 +697,16 @@ u32 XamWriteGamerTile_entry(u32 arg1, u32 arg2, u32 arg3, u32 arg4, u32 arg5, u3
+   return X_ERROR_SUCCESS;
+ }
+ 
++// SCIV Online: sessoes reais (ver sciv_online.cpp).
+ u32 XamSessionCreateHandle_entry(mapped_u32 handle_ptr) {
+-  *handle_ptr = 0xCAFEDEAD;
++  *handle_ptr = online::CreateSessionHandle();
+   return X_ERROR_SUCCESS;
+ }
+ 
+ u32 XamSessionRefObjByHandle_entry(u32 handle, mapped_u32 obj_ptr) {
+-  assert_true(handle == 0xCAFEDEAD);
+-  // TODO(PermaNull): Implement this properly,
+-  // For the time being returning 0xDEADF00D will prevent crashing.
+-  *obj_ptr = 0xDEADF00D;
+-  return X_ERROR_SUCCESS;
++  uint32_t obj = online::SessionObjectFromHandle(handle);
++  *obj_ptr = obj;
++  return obj ? X_ERROR_SUCCESS : X_E_INVALIDARG;
+ }
+ 
+ }  // namespace xam
+diff --git a/src/system/xsocket.cpp b/src/system/xsocket.cpp
+index 0b44e06..300c984 100644
+--- a/src/system/xsocket.cpp
++++ b/src/system/xsocket.cpp
+@@ -15,6 +15,7 @@
+ #include <rex/platform.h>
+ #include <rex/system/kernel_state.h>
+ #include <rex/system/xsocket.h>
++#include "../kernel/xam/sciv_online.h"  // SCIV Online: portas por instancia
+ // #include <rex/system/xnet.h>
+ 
+ #include <rex/net/socket.h>
+@@ -101,7 +102,17 @@ X_STATUS XSocket::IOControl(uint32_t cmd, uint8_t* arg_ptr) {
+ }
+ 
+ X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
+-  int ret = connect(native_handle_, (sockaddr*)name, name_len);
++  // SCIV Online: porta do outro jogo (sa_data = porta[2] + ip[4], ordem de rede).
++  N_XSOCKADDR host_name = *name;
++  if (host_name.address_family == AF_INET) {
++    uint16_t port;
++    uint32_t ip;
++    std::memcpy(&port, host_name.sa_data, 2);
++    std::memcpy(&ip, host_name.sa_data + 2, 4);
++    port = htons(rex::kernel::xam::online::ToHostSendPort(ip, ntohs(port)));
++    std::memcpy(host_name.sa_data, &port, 2);
++  }
++  int ret = connect(native_handle_, (sockaddr*)&host_name, name_len);
+   if (ret < 0) {
+     return X_STATUS_UNSUCCESSFUL;
+   }
+@@ -110,7 +121,10 @@ X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
+ }
+ 
+ X_STATUS XSocket::Bind(N_XSOCKADDR_IN* name, int name_len) {
+-  int ret = bind(native_handle_, (sockaddr*)name, name_len);
++  // SCIV Online: com online_instance > 0 a porta real fica deslocada.
++  N_XSOCKADDR_IN host_name = *name;
++  host_name.sin_port = rex::kernel::xam::online::ToHostBindPort(name->sin_port);
++  int ret = bind(native_handle_, (sockaddr*)&host_name, name_len);
+   if (ret < 0) {
+     return X_STATUS_UNSUCCESSFUL;
+   }
+@@ -142,6 +156,14 @@ object_ref<XSocket> XSocket::Accept(N_XSOCKADDR* name, int* name_len) {
+ 
+   std::memcpy(name, &n_sockaddr, n_name_len);
+   *name_len = n_name_len;
++  if (n_sockaddr.sa_family == AF_INET) {  // SCIV Online: porta como o jogo espera
++    uint16_t port;
++    uint32_t ip;
++    std::memcpy(&port, name->sa_data, 2);
++    std::memcpy(&ip, name->sa_data + 2, 4);
++    port = htons(rex::kernel::xam::online::ToGuestRecvPort(ip, ntohs(port)));
++    std::memcpy(name->sa_data, &port, 2);
++  }
+ 
+   // Create a kernel object to represent the new socket, and copy parameters
+   // over.
+@@ -193,7 +215,11 @@ int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags, N_XSOCKADD
+   if (from) {
+     from->sin_family = nfrom.sin_family;
+     from->sin_addr = ntohl(nfrom.sin_addr.s_addr);  // BE <- BE
+-    from->sin_port = nfrom.sin_port;
++    // SCIV Online: ordem de bytes + porta como o jogo espera (instancias no mesmo PC).
++    // (so quando chegou pacote: sem dado, nfrom fica com lixo)
++    from->sin_port = ret >= 0 ? rex::kernel::xam::online::ToGuestRecvPort(
++                                    nfrom.sin_addr.s_addr, ntohs(nfrom.sin_port))
++                              : 0;
+     std::memset(from->x_sin_zero, 0, sizeof(from->x_sin_zero));
+   }
+ 
+@@ -223,9 +249,12 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags, N_XSOCKADDR_
+ 
+   sockaddr_in nto;
+   if (to) {
+-    nto.sin_addr.s_addr = to->sin_addr;
++    // SCIV Online: o jogo guarda IP/porta em ordem de rede (big-endian);
++    // be<> devolve o valor logico, entao converte de volta para ordem de rede.
++    nto.sin_addr.s_addr = htonl(static_cast<uint32_t>(to->sin_addr));
+     nto.sin_family = to->sin_family;
+-    nto.sin_port = to->sin_port;
++    nto.sin_port = htons(rex::kernel::xam::online::ToHostSendPort(
++        nto.sin_addr.s_addr, static_cast<uint16_t>(to->sin_port)));
+   }
+ 
+   return sendto(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,

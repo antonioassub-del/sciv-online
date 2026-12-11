@@ -1,0 +1,8 @@
+# Nunca enviar arquivos do jogo nem codigo recompilado
+*.xex
+*.xexp
+*.afs
+generated/
+_sciv_online/
+*.exe
+*.dll
