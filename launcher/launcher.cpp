@@ -1,11 +1,11 @@
 // SCIV Online Launcher - interface (Dear ImGui).
 //
-// Fica na pasta do jogo (ao lado do sciv.exe). Abas:
-//   Jogar        - abre o jogo (e o servidor local, se marcado)
-//   Online       - nome, servidor, jogadores online e partidas abertas
-//   Atualizacoes - baixa a versao nova do GitHub e recompila
-//   Personagens  - (em breve) compartilhar personagens criados
-//   Co-op Torre  - (em breve) Tower of Lost Souls em dupla
+// Lives in the game folder (next to sciv.exe). Tabs:
+//   Play         - starts the game (and the local server, if ticked)
+//   Online       - name, server, players online and open matches
+//   Updates      - downloads the new version from GitHub and rebuilds
+//   Characters   - (coming soon) share created characters
+//   Tower Co-op  - (coming soon) Tower of Lost Souls with a friend
 
 #include "launcher.h"
 
@@ -28,7 +28,7 @@ using Clock = std::chrono::steady_clock;
 
 namespace {
 
-// ---------------------------------------------------------------- cores
+// ---------------------------------------------------------------- colours
 const ImVec4 kGold(0.93f, 0.76f, 0.38f, 1.0f);
 const ImVec4 kGoldDim(0.66f, 0.53f, 0.27f, 1.0f);
 const ImVec4 kRed(0.55f, 0.08f, 0.10f, 1.0f);
@@ -51,7 +51,7 @@ std::string Join(const std::string& a, const std::string& b) {
 }
 
 // ---------------------------------------------------------------- sciv.toml
-// Le/escreve so as chaves do online, mantendo o resto do arquivo.
+// Reads/writes only the online keys, keeping the rest of the file.
 std::string TomlGet(const std::string& text, const std::string& key) {
   size_t pos = 0;
   while (pos < text.size()) {
@@ -97,7 +97,7 @@ std::string TomlSet(const std::string& text, const std::string& key, const std::
   return out;
 }
 
-// ---------------------------------------------------------------- estado
+// ---------------------------------------------------------------- state
 struct Player {
   std::string gamertag;
   int seconds = 0;
@@ -133,13 +133,13 @@ struct State {
   std::atomic<bool> quit{false};
   std::thread poller;
 
-  // Atualizacao
+  // Update
   std::mutex upd_mutex;
   std::deque<std::string> upd_log;
   std::string upd_stage;
   std::atomic<bool> upd_running{false};
   std::atomic<float> upd_download{0.f};
-  std::atomic<int> upd_result{-1};  // -1 nada, 0 ok, >0 erro
+  std::atomic<int> upd_result{-1};  // -1 none, 0 ok, >0 error
   std::thread upd_thread;
   bool checking = false;
   std::string check_msg;
@@ -165,11 +165,11 @@ void SaveSettings() {
   std::string toml = plat::ReadFile(path);
   toml = TomlSet(toml, "online_server", Trim(g->server));
   toml = TomlSet(toml, "online_gamertag", Trim(g->gamertag));
-  g->save_msg = plat::WriteFile(path, toml) ? "Salvo." : "Erro ao salvar o sciv.toml.";
+  g->save_msg = plat::WriteFile(path, toml) ? "Saved." : "Could not save sciv.toml.";
   g->settings_dirty = false;
 }
 
-// "owner/repo" a partir de https://github.com/owner/repo(.git)
+// "owner/repo" from https://github.com/owner/repo(.git)
 std::string RepoSlug() {
   std::string u = g->repo_url;
   const std::string host = "github.com/";
@@ -181,7 +181,7 @@ std::string RepoSlug() {
   return u;
 }
 
-// ---------------------------------------------------------------- servidor
+// ---------------------------------------------------------------- server
 void PollLoop() {
   while (!g->quit) {
     std::string server;
@@ -249,7 +249,7 @@ void PlayGame() {
   g->game = plat::Start("\"" + Join(g->game_dir, "sciv.exe") + "\"", g->game_dir, false, false);
 }
 
-// ---------------------------------------------------------------- atualizacao
+// ---------------------------------------------------------------- update
 void UpdLog(const std::string& line) {
   std::lock_guard<std::mutex> lock(g->upd_mutex);
   g->upd_log.push_back(line);
@@ -261,7 +261,7 @@ void CheckUpdate() {
   g->checking = true;
   std::string slug = RepoSlug();
   if (slug.empty()) {
-    g->check_msg = "Repositorio nao configurado (_sciv_online\\repo-url.txt).";
+    g->check_msg = "Repository not configured (_sciv_online\\repo-url.txt).";
     g->checking = false;
     return;
   }
@@ -269,10 +269,10 @@ void CheckUpdate() {
       plat::HttpGet("https://raw.githubusercontent.com/" + slug + "/main/VERSION.txt", 6000);
   if (r.status == 200) {
     g->remote_version = Trim(r.body);
-    g->check_msg = g->remote_version == g->installed_version ? "Voce ja tem a versao mais nova."
-                                                             : "Tem versao nova!";
+    g->check_msg = g->remote_version == g->installed_version ? "You already have the latest version."
+                                                             : "A new version is available!";
   } else {
-    g->check_msg = "Nao consegui falar com o GitHub (status " + std::to_string(r.status) + ").";
+    g->check_msg = "Could not reach GitHub (status " + std::to_string(r.status) + ").";
   }
   g->checking = false;
 }
@@ -280,15 +280,15 @@ void CheckUpdate() {
 void UpdateThread() {
   g->upd_result = -1;
   std::string slug = RepoSlug();
-  std::string zip = Join(g->work_dir, "atualizacao.zip");
-  std::string dir = Join(g->work_dir, "atualizacao");
+  std::string zip = Join(g->work_dir, "update.zip");
+  std::string dir = Join(g->work_dir, "update");
   plat::MakeDir(g->work_dir);
 
-  UpdLog("[1/4] Baixando a versao nova do GitHub...");
+  UpdLog("[1/4] Downloading the new version from GitHub...");
   g->upd_download = 0.f;
   if (!plat::HttpDownload("https://codeload.github.com/" + slug + "/zip/refs/heads/main", zip,
                           &g->upd_download)) {
-    UpdLog("ERRO: nao consegui baixar " + slug);
+    UpdLog("ERROR: could not download " + slug);
     g->upd_result = 1;
     g->upd_running = false;
     return;
@@ -296,28 +296,28 @@ void UpdateThread() {
   plat::RunAndWait("cmd /c rmdir /s /q \"" + dir + "\"", g->work_dir);
   plat::MakeDir(dir);
   if (plat::RunAndWait("tar -xf \"" + zip + "\" -C \"" + dir + "\"", g->work_dir) != 0) {
-    UpdLog("ERRO: nao consegui extrair a atualizacao.");
+    UpdLog("ERROR: could not extract the update.");
     g->upd_result = 2;
     g->upd_running = false;
     return;
   }
   std::string repo = plat::FirstSubdir(dir);
-  std::string bat = Join(Join(repo, "instalador"), "INSTALAR-SCIV-ONLINE.bat");
+  std::string bat = Join(Join(repo, "installer"), "INSTALL-SCIV-ONLINE.bat");
   if (repo.empty() || !plat::FileExists(bat)) {
-    UpdLog("ERRO: o pacote baixado nao tem o instalador.");
+    UpdLog("ERROR: the downloaded package has no installer.");
     g->upd_result = 3;
     g->upd_running = false;
     return;
   }
 
-  UpdLog("Recompilando com a versao nova (pode levar alguns minutos)...");
+  UpdLog("Rebuilding with the new version (this can take a few minutes)...");
   plat::SetEnv("SCIV_GAME", g->game_dir);
   plat::SetEnv("SCIV_SERVER", Trim(g->server));
   plat::SetEnv("SCIV_GAMERTAG", Trim(g->gamertag));
   plat::SetEnv("SCIV_NOPAUSE", "1");
   auto proc = plat::Start("cmd /c \"\"" + bat + "\"\"", repo, true, true);
   if (!proc) {
-    UpdLog("ERRO: nao consegui rodar o instalador.");
+    UpdLog("ERROR: could not run the installer.");
     g->upd_result = 4;
     g->upd_running = false;
     return;
@@ -330,8 +330,8 @@ void UpdateThread() {
   int code = proc->ExitCode();
   g->installed_version = Trim(plat::ReadFile(Join(g->work_dir, "installed-version.txt")));
   g->game_installed = plat::FileExists(Join(g->game_dir, "sciv.exe"));
-  UpdLog(code == 0 ? "Atualizado! Feche e abra o launcher de novo."
-                   : "FALHOU (codigo " + std::to_string(code) + "). Veja _sciv_online\\instalacao.log");
+  UpdLog(code == 0 ? "Updated! Close and reopen the launcher."
+                   : "FAILED (code " + std::to_string(code) + "). See _sciv_online\\install.log");
   g->upd_result = code == 0 ? 0 : 5;
   g->upd_running = false;
 }
@@ -385,23 +385,23 @@ ServerStatus StatusCopy() {
   return g->status;
 }
 
-// ---------------------------------------------------------------- abas
+// ---------------------------------------------------------------- tabs
 void TabPlay() {
   ImGui::Spacing();
   if (!g->game_installed) {
-    ImGui::TextColored(kWarn, "O jogo ainda nao foi instalado nesta pasta.");
-    ImGui::TextWrapped("Rode o instalador (instalador\\INSTALAR-SCIV-ONLINE.bat) e escolha esta pasta: %s",
+    ImGui::TextColored(kWarn, "The game is not installed in this folder yet.");
+    ImGui::TextWrapped("Run the installer (installer\\INSTALL-SCIV-ONLINE.bat) and pick this folder: %s",
                        g->game_dir.c_str());
     return;
   }
   float w = ImGui::GetContentRegionAvail().x;
   bool running = GameRunning();
-  if (BigButton(running ? "JOGO ABERTO" : "JOGAR", ImVec2(w, 90), !running)) PlayGame();
+  if (BigButton(running ? "GAME RUNNING" : "PLAY", ImVec2(w, 90), !running)) PlayGame();
   ImGui::Spacing();
-  if (ImGui::Checkbox("Hospedar o servidor de partidas neste PC", &g->host_server)) {
+  if (ImGui::Checkbox("Host the matchmaking server on this PC", &g->host_server)) {
     if (g->host_server) {
       StartLocalServer();
-      // O jogo deste PC usa o servidor local.
+      // This PC's game uses the local server.
       std::lock_guard<std::mutex> lock(g->status_mutex);
       if (std::strncmp(g->server, "127.0.0.1", 9) != 0) {
         std::snprintf(g->server, sizeof(g->server), "127.0.0.1:36000");
@@ -413,55 +413,55 @@ void TabPlay() {
   }
   ImGui::SameLine();
   if (LocalServerRunning()) {
-    ImGui::TextColored(kGreen, "(servidor rodando)");
+    ImGui::TextColored(kGreen, "(server running)");
   } else if (g->host_server && !plat::FileExists(Join(g->game_dir, "sciv-server.exe"))) {
-    ImGui::TextColored(kWarn, "(sciv-server.exe nao encontrado nesta pasta)");
+    ImGui::TextColored(kWarn, "(sciv-server.exe not found in this folder)");
   } else if (g->host_server) {
-    ImGui::TextColored(kWarn, "(nao iniciou - a porta 36000 ja esta em uso?)");
+    ImGui::TextColored(kWarn, "(did not start - is port 36000 already in use?)");
   } else {
-    ImGui::TextColored(kGrey, "(desligado)");
+    ImGui::TextColored(kGrey, "(off)");
   }
   if (LocalServerRunning()) {
     ImGui::TextColored(kGrey,
-                       "Amigos na mesma rede usam o IP deste PC:36000. Pela internet, libere a "
-                       "porta TCP 36000 no roteador.");
+                       "Friends on the same network use this PC's IP:36000. Over the internet, "
+                       "forward TCP port 36000 on your router.");
   }
   ImGui::Spacing();
-  SectionTitle("Como jogar online");
-  ImGui::BulletText("No jogo: Xbox LIVE -> Player Match.");
-  ImGui::BulletText("Criar partida: espere alguem entrar no seu lobby.");
-  ImGui::BulletText("Buscar partida: as partidas abertas no servidor aparecem na lista.");
-  ImGui::BulletText("Seu nome e o servidor ficam na aba Online.");
+  SectionTitle("How to play online");
+  ImGui::BulletText("In the game: Xbox LIVE -> Player Match.");
+  ImGui::BulletText("Create match: wait for someone to join your lobby.");
+  ImGui::BulletText("Search match: the open matches on the server show up in the list.");
+  ImGui::BulletText("Your name and the server are set in the Online tab.");
   ImGui::Spacing();
   ServerStatus st = StatusCopy();
   StatusDot(st.ok);
   if (st.ok) {
-    ImGui::Text("Servidor %s: %d online, %d partida(s) aberta(s), %d ms", g->server,
+    ImGui::Text("Server %s: %d online, %d open match(es), %d ms", g->server,
                 (int)st.players.size(), (int)st.sessions.size(), st.ms);
   } else {
-    ImGui::TextColored(kGrey, "Servidor %s fora do ar", g->server);
+    ImGui::TextColored(kGrey, "Server %s is offline", g->server);
   }
 }
 
 void TabOnline() {
   ImGui::Spacing();
-  SectionTitle("Sua conta");
+  SectionTitle("Your account");
   ImGui::SetNextItemWidth(320);
-  if (ImGui::InputText("Seu nome no online", g->gamertag, sizeof(g->gamertag))) {
+  if (ImGui::InputText("Your online name", g->gamertag, sizeof(g->gamertag))) {
     g->settings_dirty = true;
   }
   ImGui::SameLine();
-  ImGui::TextColored(kGrey, "(vazio = nome do usuario do Windows)");
+  ImGui::TextColored(kGrey, "(empty = your Windows user name)");
   ImGui::SetNextItemWidth(320);
   {
     std::lock_guard<std::mutex> lock(g->status_mutex);
-    if (ImGui::InputText("Servidor (endereco:porta)", g->server, sizeof(g->server))) {
+    if (ImGui::InputText("Server (address:port)", g->server, sizeof(g->server))) {
       g->settings_dirty = true;
     }
   }
-  if (ImGui::Button("Salvar")) SaveSettings();
+  if (ImGui::Button("Save")) SaveSettings();
   ImGui::SameLine();
-  if (ImGui::Button("Usar este PC (127.0.0.1)")) {
+  if (ImGui::Button("Use this PC (127.0.0.1)")) {
     std::lock_guard<std::mutex> lock(g->status_mutex);
     std::snprintf(g->server, sizeof(g->server), "127.0.0.1:36000");
     g->settings_dirty = true;
@@ -470,23 +470,23 @@ void TabOnline() {
     ImGui::SameLine();
     ImGui::TextColored(kGrey, "%s", g->save_msg.c_str());
   }
-  if (g->settings_dirty) ImGui::TextColored(kWarn, "Alteracoes nao salvas.");
+  if (g->settings_dirty) ImGui::TextColored(kWarn, "Unsaved changes.");
 
   ImGui::Spacing();
   ServerStatus st = StatusCopy();
-  SectionTitle("Servidor");
+  SectionTitle("Server");
   StatusDot(st.ok);
   if (st.ok) {
-    ImGui::Text("Conectado - %d ms", st.ms);
+    ImGui::Text("Connected - %d ms", st.ms);
   } else {
-    ImGui::TextColored(kGrey, "Sem resposta de %s", g->server);
+    ImGui::TextColored(kGrey, "No response from %s", g->server);
   }
 
   ImGui::Spacing();
   ImGui::Columns(2, "online_cols", false);
-  ImGui::TextColored(kGold, "Jogadores online (%d)", (int)st.players.size());
+  ImGui::TextColored(kGold, "Players online (%d)", (int)st.players.size());
   if (ImGui::BeginTable("players", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
-    ImGui::TableSetupColumn("Nome");
+    ImGui::TableSetupColumn("Name");
     ImGui::TableSetupColumn("Status");
     ImGui::TableHeadersRow();
     for (auto& p : st.players) {
@@ -495,18 +495,18 @@ void TabOnline() {
       ImGui::TextUnformatted(p.gamertag.c_str());
       ImGui::TableNextColumn();
       if (p.hosting) {
-        ImGui::TextColored(kGreen, "esperando oponente");
+        ImGui::TextColored(kGreen, "waiting for opponent");
       } else {
-        ImGui::TextColored(kGrey, p.seconds < 90 ? "online" : "ausente");
+        ImGui::TextColored(kGrey, p.seconds < 90 ? "online" : "away");
       }
     }
     ImGui::EndTable();
   }
   ImGui::NextColumn();
-  ImGui::TextColored(kGold, "Partidas abertas (%d)", (int)st.sessions.size());
+  ImGui::TextColored(kGold, "Open matches (%d)", (int)st.sessions.size());
   if (ImGui::BeginTable("sessions", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
     ImGui::TableSetupColumn("Host");
-    ImGui::TableSetupColumn("Jogadores");
+    ImGui::TableSetupColumn("Players");
     ImGui::TableHeadersRow();
     for (auto& s : st.sessions) {
       ImGui::TableNextRow();
@@ -519,18 +519,18 @@ void TabOnline() {
   }
   ImGui::Columns(1);
   ImGui::Spacing();
-  ImGui::TextColored(kGrey, "Para entrar numa partida: Jogar -> Xbox LIVE -> Player Match -> buscar.");
+  ImGui::TextColored(kGrey, "To join a match: Play -> Xbox LIVE -> Player Match -> search.");
 }
 
 void TabUpdates() {
   ImGui::Spacing();
-  SectionTitle("Versao");
-  ImGui::Text("Instalada: %s", g->installed_version.empty() ? "(desconhecida)" : g->installed_version.c_str());
-  if (!g->remote_version.empty()) ImGui::Text("No GitHub: %s", g->remote_version.c_str());
-  ImGui::Text("Repositorio: %s", g->repo_url.empty() ? "(nao configurado)" : g->repo_url.c_str());
+  SectionTitle("Version");
+  ImGui::Text("Installed: %s", g->installed_version.empty() ? "(unknown)" : g->installed_version.c_str());
+  if (!g->remote_version.empty()) ImGui::Text("On GitHub: %s", g->remote_version.c_str());
+  ImGui::Text("Repository: %s", g->repo_url.empty() ? "(not configured)" : g->repo_url.c_str());
   ImGui::Spacing();
   ImGui::BeginDisabled(g->checking || g->upd_running);
-  if (ImGui::Button("Procurar atualizacao")) {
+  if (ImGui::Button("Check for updates")) {
     std::thread(CheckUpdate).detach();
   }
   ImGui::EndDisabled();
@@ -540,20 +540,20 @@ void TabUpdates() {
   }
   ImGui::Spacing();
   bool can_update = !g->upd_running && !GameRunning() && !RepoSlug().empty();
-  if (BigButton(g->upd_running ? "ATUALIZANDO..." : "ATUALIZAR E RECOMPILAR", ImVec2(360, 50),
+  if (BigButton(g->upd_running ? "UPDATING..." : "UPDATE AND REBUILD", ImVec2(360, 50),
                 can_update)) {
     StartUpdate();
   }
-  if (GameRunning()) ImGui::TextColored(kWarn, "Feche o jogo para atualizar.");
+  if (GameRunning()) ImGui::TextColored(kWarn, "Close the game to update.");
   ImGui::Spacing();
 
   std::lock_guard<std::mutex> lock(g->upd_mutex);
   if (g->upd_running || !g->upd_log.empty()) {
     if (!g->upd_stage.empty()) ImGui::TextColored(kGold, "%s", g->upd_stage.c_str());
     float d = g->upd_download;
-    if (g->upd_running && d > 0.f && d < 1.f) ImGui::ProgressBar(d, ImVec2(-FLT_MIN, 0), "Baixando");
+    if (g->upd_running && d > 0.f && d < 1.f) ImGui::ProgressBar(d, ImVec2(-FLT_MIN, 0), "Downloading");
     if (g->upd_running && (d <= 0.f || d >= 1.f)) {
-      ImGui::ProgressBar(-1.0f * (float)ImGui::GetTime(), ImVec2(-FLT_MIN, 0), "Trabalhando...");
+      ImGui::ProgressBar(-1.0f * (float)ImGui::GetTime(), ImVec2(-FLT_MIN, 0), "Working...");
     }
     ImGui::BeginChild("updlog", ImVec2(0, 0), ImGuiChildFlags_Borders);
     for (auto& l : g->upd_log) ImGui::TextUnformatted(l.c_str());
@@ -567,7 +567,7 @@ void TabComingSoon(const char* title, const char* text) {
   SectionTitle(title);
   ImGui::TextWrapped("%s", text);
   ImGui::Spacing();
-  ImGui::TextColored(kGrey, "Em desenvolvimento.");
+  ImGui::TextColored(kGrey, "In development.");
 }
 
 void ApplyTheme() {
@@ -625,7 +625,7 @@ void LauncherFrame() {
                ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus);
 
-  // Cabecalho
+  // Header
   ImGui::PushFont(g->fonts.title, 0.0f);
   ImGui::TextColored(kGold, "SOULCALIBUR IV");
   ImGui::PopFont();
@@ -635,10 +635,10 @@ void LauncherFrame() {
   ImGui::PopFont();
   {
     ServerStatus st = StatusCopy();
-    std::string who = g->gamertag[0] ? std::string(g->gamertag) : std::string("(nome do Windows)");
+    std::string who = g->gamertag[0] ? std::string(g->gamertag) : std::string("(Windows name)");
     float right = ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x;
     std::string txt = who + "  |  " + (st.ok ? std::to_string(st.players.size()) + " online"
-                                              : std::string("servidor fora do ar"));
+                                              : std::string("server offline"));
     ImGui::SameLine(right - ImGui::CalcTextSize(txt.c_str()).x - 30);
     StatusDot(st.ok);
     ImGui::TextUnformatted(txt.c_str());
@@ -646,7 +646,7 @@ void LauncherFrame() {
   ImGui::Spacing();
 
   if (ImGui::BeginTabBar("tabs")) {
-    if (ImGui::BeginTabItem("  Jogar  ")) {
+    if (ImGui::BeginTabItem("  Play  ")) {
       TabPlay();
       ImGui::EndTabItem();
     }
@@ -654,20 +654,20 @@ void LauncherFrame() {
       TabOnline();
       ImGui::EndTabItem();
     }
-    if (ImGui::BeginTabItem("  Atualizacoes  ")) {
+    if (ImGui::BeginTabItem("  Updates  ")) {
       TabUpdates();
       ImGui::EndTabItem();
     }
-    if (ImGui::BeginTabItem("  Personagens  ")) {
-      TabComingSoon("Compartilhar personagens",
-                    "Envie os seus personagens criados para o servidor e baixe os dos outros "
-                    "jogadores. So aparecem os personagens cujos itens voce ja tem no seu jogo.");
+    if (ImGui::BeginTabItem("  Characters  ")) {
+      TabComingSoon("Share characters",
+                    "Upload your created characters to the server and download other players' "
+                    "ones. Only characters whose items you already own in your game are shown.");
       ImGui::EndTabItem();
     }
-    if (ImGui::BeginTabItem("  Co-op Torre  ")) {
-      TabComingSoon("Tower of Lost Souls em dupla",
-                    "Suba a Torre das Almas Perdidas com um amigo online: cada um controla um dos "
-                    "lutadores da troca (switch).");
+    if (ImGui::BeginTabItem("  Tower Co-op  ")) {
+      TabComingSoon("Tower of Lost Souls co-op",
+                    "Climb the Tower of Lost Souls with a friend online: each player controls one "
+                    "of the tag-team fighters (switch).");
       ImGui::EndTabItem();
     }
     ImGui::EndTabBar();

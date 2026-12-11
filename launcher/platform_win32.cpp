@@ -1,4 +1,4 @@
-// SCIV Online Launcher - Windows: janela (Direct3D 11 + Dear ImGui), HTTP, processos.
+// SCIV Online Launcher - Windows: window (Direct3D 11 + Dear ImGui), HTTP, processes.
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -27,7 +27,7 @@
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "dwmapi.lib")
 
-// ============================================================== texto
+// ============================================================== text
 static std::wstring W(const std::string& s) {
   if (s.empty()) return {};
   int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
@@ -42,7 +42,7 @@ static std::string U(const std::wstring& w) {
   WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), s.data(), n, nullptr, nullptr);
   return s;
 }
-// Saida do cmd vem na pagina de codigo do console (OEM).
+// cmd output comes in the console code page (OEM).
 static std::string OemToUtf8(const std::string& s) {
   if (s.empty()) return {};
   int n = MultiByteToWideChar(CP_OEMCP, 0, s.data(), (int)s.size(), nullptr, 0);
@@ -53,7 +53,7 @@ static std::string OemToUtf8(const std::string& s) {
 
 namespace plat {
 
-// ============================================================== arquivos
+// ============================================================== files
 std::string ExeDir() {
   wchar_t buf[MAX_PATH * 2];
   DWORD n = GetModuleFileNameW(nullptr, buf, (DWORD)(sizeof(buf) / sizeof(buf[0])));
@@ -144,13 +144,16 @@ static bool ParseUrl(const std::string& url, Url& out) {
   return !out.host.empty();
 }
 
-// Faz um GET; para cada pedaco recebido chama on_data. Retorna o status.
+// Does a GET; calls on_data for each chunk received. Returns the status.
 template <typename F>
 static int HttpRequest(const std::string& url, int timeout_ms, uint64_t* total_len, F on_data) {
   Url u;
   if (!ParseUrl(url, u)) return 0;
   int status = 0;
-  HINTERNET session = WinHttpOpen(L"SCIV-Online-Launcher/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+  // Matchmaking server (http): skip proxy lookup, which makes every request slow.
+  HINTERNET session = WinHttpOpen(L"SCIV-Online-Launcher/1.0",
+                                  u.https ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
+                                          : WINHTTP_ACCESS_TYPE_NO_PROXY,
                                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) return 0;
   WinHttpSetTimeouts(session, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
@@ -221,7 +224,7 @@ bool HttpDownload(const std::string& url, const std::string& path, std::atomic<f
   return status == 200 && write_ok && got > 0;
 }
 
-// ============================================================== processos
+// ============================================================== processes
 class WinProcess : public Process {
  public:
   WinProcess(HANDLE proc, HANDLE out_read) : proc_(proc), out_(out_read) {
@@ -327,7 +330,7 @@ void OpenFolder(const std::string& path) {
 
 }  // namespace plat
 
-// ============================================================== janela D3D11
+// ============================================================== D3D11 window
 static ID3D11Device* g_device = nullptr;
 static ID3D11DeviceContext* g_context = nullptr;
 static IDXGISwapChain* g_swapchain = nullptr;
@@ -412,7 +415,7 @@ static ImFont* LoadFont(const char* const* candidates, float size) {
 }
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
-  // Atualizacao anterior pode ter deixado o launcher antigo renomeado.
+  // A previous update may have left the old launcher renamed.
   DeleteFileW(W(plat::ExeDir() + "\\SCIV-Online.old.exe").c_str());
 
   ImGui_ImplWin32_EnableDpiAwareness();
@@ -429,7 +432,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   if (!CreateDeviceD3D(hwnd)) {
     CleanupDeviceD3D();
     UnregisterClassW(wc.lpszClassName, inst);
-    MessageBoxW(nullptr, L"Nao consegui iniciar o Direct3D 11.", L"SCIV Online", MB_ICONERROR);
+    MessageBoxW(nullptr, L"Could not start Direct3D 11.", L"SCIV Online", MB_ICONERROR);
     return 1;
   }
   ShowWindow(hwnd, SW_SHOWDEFAULT);

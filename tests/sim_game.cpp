@@ -1,6 +1,6 @@
-// Simula o Soulcalibur IV chamando as funcoes do modulo online, como faria no
-// jogo: host cria sessao e entra; outro "PC" busca, prepara a entrada e calcula
-// o endereco do host. Roda em dois processos separados (um por "PC").
+// Simulates Soulcalibur IV calling the online module functions the way the game
+// does: the host creates a session and joins it; another "PC" searches, prepares
+// to join and resolves the host address. Runs as two separate processes (one per "PC").
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -49,8 +49,8 @@ static uint32_t NewSession(uint32_t flags, uint32_t info_ptr, uint32_t nonce_ptr
   uint32_t c = Alloc(0x1C);  // XGI_SESSION_CREATE
   W32(c + 0, obj);
   W32(c + 4, flags);
-  W32(c + 8, 3);   // vagas publicas
-  W32(c + 12, 1);  // vagas privadas
+  W32(c + 8, 3);   // public slots
+  W32(c + 12, 1);  // private slots
   W32(c + 16, 0);  // user_index
   W32(c + 20, info_ptr);
   W32(c + 24, nonce_ptr);
@@ -84,7 +84,7 @@ static void Details(uint32_t obj) {
   W32(d + 4, size_ptr);
   W32(d + 8, out);
   uint32_t r = Msg(0x000B001D, d, 0x18);
-  std::printf("  XSessionGetDetails -> %08X | flags=%08X vagas_pub=%u/%u membros=%u xuid0=%016llX "
+  std::printf("  XSessionGetDetails -> %08X | flags=%08X pub_slots=%u/%u members=%u xuid0=%016llX "
               "members_ptr ok=%d\n",
               r, R32(out + 0x0C), R32(out + 0x18), R32(out + 0x10), R32(out + 0x20),
               (unsigned long long)R64(out + 0x80), R32(out + 0x7C) == out + 0x80);
@@ -105,13 +105,13 @@ int main(int argc, char** argv) {
     std::printf("  XNetGetTitleXnAddr -> %02X ina=%s online=%s\n", st, Ip(xn).c_str(),
                 Ip(xn + 4).c_str());
     uint32_t info = Alloc(0x3C), nonce = Alloc(8);
-    uint32_t obj = NewSession(0x2F, info, nonce);  // flags do SCIV: HOST|PRESENCE|STATS|MATCHMAKING|PEER
+    uint32_t obj = NewSession(0x2F, info, nonce);  // SCIV flags: HOST|PRESENCE|STATS|MATCHMAKING|PEER
     std::printf("  sessionID=%016llX host ina=%s\n", (unsigned long long)R64(info),
                 Ip(info + 8).c_str());
     assert((R64(info) >> 56) == 0x80);
     JoinLocal(obj);
     Details(obj);
-    std::printf("  [host] aguardando 4s com a sessao aberta...\n");
+    std::printf("  [host] waiting 4s with the session open...\n");
     std::fflush(stdout);
     std::this_thread::sleep_for(std::chrono::seconds(4));
     uint32_t del = Alloc(0x10);
@@ -120,7 +120,7 @@ int main(int argc, char** argv) {
     std::printf("  XSessionDelete -> %08X\n", r);
     assert(r == 0);
   } else {
-    // Busca (XSessionSearchEx), igual ao log do jogo: proc 1, 20 resultados, 9 props, 2 ctx.
+    // Search (XSessionSearchEx), same as in the game log: proc 1, 20 results, 9 props, 2 ctx.
     const uint32_t results_size = 26528;
     uint32_t results = Alloc(results_size);
     uint32_t s = Alloc(0x24);
@@ -134,32 +134,32 @@ int main(int argc, char** argv) {
     W32(s + 32, 1);
     uint32_t r = Msg(0x000B001C, s, 0x24);
     uint32_t count = R32(results), arr = R32(results + 4);
-    std::printf("  XSessionSearchEx -> %08X, %u resultado(s), array em +%u\n", r, count,
+    std::printf("  XSessionSearchEx -> %08X, %u result(s), array at +%u\n", r, count,
                 arr - results);
     assert(r == 0 && count == 1 && arr == results + 8);
     uint32_t res0 = arr;  // XSESSION_SEARCHRESULT
-    std::printf("  resultado: sessao=%016llX host ina=%s online=%s vagas livres=%u ocupadas=%u\n",
+    std::printf("  result: session=%016llX host ina=%s online=%s free slots=%u filled=%u\n",
                 (unsigned long long)R64(res0), Ip(res0 + 8).c_str(), Ip(res0 + 12).c_str(),
                 R32(res0 + 0x3C), R32(res0 + 0x44));
-    // Endereco para mandar pacotes ao host.
+    // Address used to send packets to the host.
     uint32_t inaddr = Alloc(4);
     uint32_t ip = on::XnAddrToInAddr(G(res0 + 8));
     std::memcpy(G(inaddr), &ip, 4);
     std::printf("  XNetXnAddrToInAddr(host) -> %s\n", Ip(inaddr).c_str());
-    // Cliente cria a copia local da sessao com o XSESSION_INFO do resultado.
+    // Client creates its local copy of the session from the result's XSESSION_INFO.
     uint32_t info = Alloc(0x3C), nonce = Alloc(8);
     std::memcpy(G(info), G(res0), 0x3C);
-    uint32_t obj = NewSession(0x2E, info, nonce);  // sem HOST
+    uint32_t obj = NewSession(0x2E, info, nonce);  // no HOST
     JoinLocal(obj);
-    // Entra o host como membro remoto (o jogo faz isso apos conversar com o host).
-    std::printf("  [cliente] ok\n");
+    // Add the host as a remote member (the game does this after talking to the host).
+    std::printf("  [client] ok\n");
     std::this_thread::sleep_for(std::chrono::seconds(5));
-    // Depois que o host apagou: busca deve vir vazia.
+    // After the host deleted it: search must come back empty.
     std::memset(G(results), 0, results_size);
     Msg(0x000B001C, s, 0x24);
-    std::printf("  Busca depois do host sair: %u resultado(s)\n", R32(results));
+    std::printf("  Search after the host left: %u result(s)\n", R32(results));
     assert(R32(results) == 0);
   }
-  std::printf("[%s] TESTE OK\n", role.c_str());
+  std::printf("[%s] TEST OK\n", role.c_str());
   return 0;
 }

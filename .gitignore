@@ -1,4 +1,4 @@
-# Nunca enviar arquivos do jogo nem codigo recompilado
+# Never commit game files or recompiled code
 *.xex
 *.xexp
 *.afs

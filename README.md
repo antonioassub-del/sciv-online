@@ -1,111 +1,118 @@
 # SCIV Online
 
-Online para o **Soulcalibur IV** (Xbox 360) recompilado para Windows: partidas
-pela internet com servidor de matchmaking próprio, no lugar do Xbox LIVE que foi
-desligado.
+Online play for **Soulcalibur IV** (Xbox 360) recompiled for Windows: matches
+over the internet through our own matchmaking server, replacing the Xbox LIVE
+service that was shut down.
 
-O jogo roda **nativo** no PC (recompilado, não emulado), graças ao recomp do
-[FluffyQuack](https://github.com/FluffyQuack/rexglue-SoulCaliburIV) feito com o
-[ReXGlue](https://github.com/rexglue/rexglue-sdk). Este projeto acrescenta a
-parte online.
+The game runs **natively** on PC (recompiled, not emulated), thanks to
+[FluffyQuack](https://github.com/FluffyQuack/rexglue-SoulCaliburIV)'s recomp made
+with [ReXGlue](https://github.com/rexglue/rexglue-sdk). This project adds the
+online part, plus fixes.
 
-> **Este repositório não tem nenhum arquivo do jogo** — nem o executável, nem o
-> código recompilado. Você precisa da **sua própria cópia** do Soulcalibur IV de
-> Xbox 360. O instalador monta tudo a partir dela, no seu PC.
+> **This repository contains no game files**: no executable and no recompiled
+> code. You need **your own copy** of Soulcalibur IV for Xbox 360. The installer
+> builds everything from it, on your PC.
 
-## O que funciona
+## What works
 
-- Menu Xbox LIVE: conta online, criar partida, buscar partida, entrar, lobby.
-- Luta online entre dois PCs (netcode original do jogo, por atraso).
-- Servidor de partidas próprio (`sciv-server.exe`), sem banco de dados.
-- Teste sozinho: dois jogos no mesmo PC (`online_instance = 1` no segundo).
+- Xbox LIVE menu: online profile, create match, search match, join, lobby.
+- Online fights between two PCs (the game's original delay-based netcode).
+- Custom character fix (pink colour bug).
+- Our own matchmaking server (`sciv-server.exe`), no database needed.
+- **SCIV Online** launcher: play, online name and server, players online, open
+  matches, and updates from GitHub.
+- Solo testing: two games on the same PC (`online_instance = 1` on the second).
 
-Em desenvolvimento: **rollback**, abertura automática de porta (UPnP), detalhes
-na lista de partidas (nome do host, modo), co-op na Tower of Lost Souls.
+In development: **rollback netcode**, **Tower of Lost Souls co-op**, sharing
+created characters, automatic port opening (UPnP), match details in the search
+list (host name, mode).
 
-## Instalação
+## Installation
 
-O jeito mais fácil: baixe o **`BAIXAR-SCIV-ONLINE.bat`** (postado no Discord ou
-na raiz deste repositório) e dê dois cliques. Ele baixa este projeto e abre o
-instalador. No fim, aparece o atalho **SCIV Online** na Área de Trabalho, que
-abre o launcher: jogar, conta online, jogadores online, partidas abertas e
-atualizações.
+The easy way: download **`DOWNLOAD-SCIV-ONLINE.bat`** (posted on Discord, or in
+the root of this repository) and double-click it. It shows what you need,
+downloads this project and runs the installer. At the end, a **SCIV Online**
+shortcut appears on your Desktop.
 
-Você precisa de:
+You need:
 
-1. **Windows 10/11 64 bits**, ~15 GB livres e internet.
-2. **Os arquivos do disco** do Soulcalibur IV (Xbox 360) extraídos numa pasta.
-3. **O patch do jogo** (title update 2) copiado do seu Xbox 360: o
-   `default.xexp`, na mesma pasta. Se o seu `default.xex` ainda não tiver o
-   patch, coloque o `xextool.exe` na pasta que o instalador aplica sozinho.
+1. **Windows 10/11 64-bit**, ~15 GB of free space and internet.
+2. **The disc files** of Soulcalibur IV (Xbox 360) extracted to a folder.
+3. **Title update 2**, copied from your Xbox 360: `default.xexp`, in the same
+   folder. If your `default.xex` is not patched yet, put `xextool.exe` in the
+   folder and the installer applies the patch for you.
 
-Depois:
+Manual install:
 
-1. Baixe este repositório (**Code → Download ZIP**) e extraia.
-2. Rode `instalador\INSTALAR-SCIV-ONLINE.bat` e siga as perguntas:
-   - escolha a pasta do jogo;
-   - informe o endereço do servidor (ou deixe vazio para usar o seu PC);
-   - escolha o seu nome no online.
-3. A primeira instalação baixa as ferramentas de compilação (Git, CMake, Ninja,
-   LLVM e Visual Studio Build Tools) e compila o jogo: **30 min a 2 h**.
+1. Download this repository (**Code → Download ZIP**) and extract it.
+2. Run `installer\INSTALL-SCIV-ONLINE.bat` and answer the questions:
+   - pick the game folder;
+   - enter the matchmaking server address (or press Enter for your own PC);
+   - pick your online name.
+3. The first install downloads the build tools (Git, CMake, Ninja, LLVM and
+   Visual Studio Build Tools) and builds the game: **30 min to 2 h**.
 
-No fim, a pasta do jogo terá:
+Afterwards the game folder contains:
 
-| Arquivo | Para quê |
+| File | What it is |
 | --- | --- |
-| `SCIV-Online.exe` | o launcher (atalho na Área de Trabalho) |
-| `JOGAR-ONLINE.bat` | abre o jogo direto |
-| `INICIAR-SERVIDOR.bat` | abre o servidor de partidas (só quem hospeda) |
-| `sciv.toml` | configuração (`online_server`, `online_gamertag`...) |
-| `antes-sciv-online\` | o `sciv.exe` que você tinha antes, se havia um |
+| `SCIV-Online.exe` | the launcher (shortcut on your Desktop) |
+| `PLAY-ONLINE.bat` | starts the game directly |
+| `START-SERVER.bat` | starts the matchmaking server (host only) |
+| `sciv.toml` | settings (`online_server`, `online_gamertag`...) |
+| `before-sciv-online\` | the `sciv.exe` you had before, if any |
 
-O instalador confere a versão do seu `default.xex` antes de compilar e recusa
-versões diferentes (o recomp só funciona com a versão com o patch 2).
+The installer checks your `default.xex` version before building and refuses
+other versions (the recomp only works with title update 2).
 
-## Jogando online
+## Playing online
 
-1. Uma pessoa abre o **`INICIAR-SERVIDOR.bat`**. Quem for jogar pela internet
-   precisa liberar a porta **TCP 36000** no roteador dessa pessoa.
-2. Todos colocam o endereço dela em `online_server` no `sciv.toml`
-   (ex.: `online_server = "203.0.113.10:36000"`).
-3. Para lutar pela internet, quem cria a partida precisa liberar as portas
-   **1000 e 1001 (UDP e TCP)** do jogo no roteador (até o UPnP ficar pronto).
-4. No jogo: **Xbox LIVE → criar partida** ou **buscar partida**.
+1. One person hosts the server: tick **Host the matchmaking server on this PC**
+   in the launcher (or run `START-SERVER.bat`). Players over the internet need
+   that person to forward **TCP port 36000** on their router.
+2. Everyone puts that address in the launcher's **Online** tab
+   (e.g. `203.0.113.10:36000`).
+3. To fight over the internet, whoever creates the match must forward the
+   game's ports **1000 and 1001 (UDP and TCP)** (until UPnP is ready).
+4. In the game: **Xbox LIVE → Player Match → create** or **search**.
 
-Sessões abertas no servidor: `http://ENDERECO-DO-SERVIDOR:36000/`.
+Open sessions on the server: `http://SERVER-ADDRESS:36000/`.
 
-### Testando sozinho (dois jogos no mesmo PC)
+### Testing alone (two games on one PC)
 
-Copie a pasta do jogo e, no `sciv.toml` da cópia, coloque
-`online_instance = 1`. Essa cópia usa as portas +10000, outra identidade
-(`<seu nome>-2`) e outro MAC, e consegue entrar na partida da primeira.
+Copy the game folder and set `online_instance = 1` in the copy's `sciv.toml`.
+That copy uses ports +10000, another identity (`<your name>-2`) and another MAC
+address, and can join the first one's match.
 
-## Como funciona
+## How it works
 
-- `patches/sciv-online.patch` — todas as nossas mudanças em cima do projeto do
-  FluffyQuack, no commit de `patches/BASE_COMMIT.txt`:
-  - `src/kernel/xam/sciv_online.cpp` — sessões (criar/buscar/entrar/sair),
-    endereços de rede (XNADDR), identidade online e cliente HTTP do servidor;
-  - `src/system/xsocket.cpp` — correção da ordem de bytes do `sendto`/`recvfrom`
-    e tradução de portas para várias instâncias;
-  - `xam_user.cpp`, `xam_net.cpp`, `xgi_app.cpp`, `xlivebase_app.cpp` —
-    perfil conectado ao Live, privilégios, XUID online, chaves de rede.
-- `launcher/` — launcher (Dear ImGui + Direct3D 11): jogar, conta, servidor,
-  jogadores online, partidas abertas e atualização pelo GitHub.
-- `server/sciv_server.cpp` — servidor de partidas (HTTP + JSON), compatível com a
-  API do [Xenia-WebServices](https://github.com/AdrianCassar/Xenia-WebServices).
-- `tests/` — testes que simulam dois jogos (sessões e pacotes UDP).
+- `patches/sciv-online.patch`: all our changes on top of FluffyQuack's project,
+  at the commit in `patches/BASE_COMMIT.txt`:
+  - `src/kernel/xam/sciv_online.cpp`: sessions (create/search/join/leave),
+    network addresses (XNADDR), online identity and the server HTTP client;
+  - `src/system/xsocket.cpp`: byte-order fix for `sendto`/`recvfrom` and port
+    translation for multiple instances;
+  - `xam_user.cpp`, `xam_net.cpp`, `xgi_app.cpp`, `xlivebase_app.cpp`: Live
+    sign-in, privileges, online XUID, network keys;
+  - `sciv/src/sciv_hooks.cpp`, `sciv_fixups.toml`: custom character colour fix
+    (disable with the environment variable `SCIV_NO_BODY_SNAP=1`).
+- `installer/`: the installer (downloads the base project, applies the patch,
+  recompiles your `default.xex`, builds everything).
+- `launcher/`: the launcher (Dear ImGui + Direct3D 11).
+- `server/sciv_server.cpp`: matchmaking server (HTTP + JSON), compatible with the
+  [Xenia-WebServices](https://github.com/AdrianCassar/Xenia-WebServices) API.
+- `tests/`: tests that simulate two games (sessions and UDP packets).
 
-## Créditos
+## Credits
 
-- **FluffyQuack** — recomp do Soulcalibur IV para PC.
-- **ReXGlue** — recompilador estático de Xbox 360.
-- **Xenia** e **Xenia Canary Netplay** (AdrianCassar) — base da lógica de
-  XNet/sessões; **Xenia-WebServices** — formato da API do servidor.
+- **FluffyQuack**: Soulcalibur IV PC recomp.
+- **ReXGlue**: Xbox 360 static recompiler.
+- **Xenia** and **Xenia Canary Netplay** (AdrianCassar): basis for the
+  XNet/session logic; **Xenia-WebServices**: server API format.
 
-## Aviso legal
+## Legal
 
-Projeto de fãs, sem fins lucrativos, sem ligação com a Bandai Namco ou a
-Microsoft. Soulcalibur é marca da Bandai Namco. Nenhum arquivo, código
-recompilado ou executável do jogo é distribuído aqui; cada pessoa usa a própria
-cópia original. Se os detentores dos direitos pedirem, o projeto será retirado.
+Fan project, non-commercial, not affiliated with Bandai Namco or Microsoft.
+Soulcalibur is a trademark of Bandai Namco. No game files, recompiled code or
+game executables are distributed here; everyone uses their own original copy.
+If the rights holders ask, the project will be taken down.

@@ -1,22 +1,22 @@
-// SCIV Online - servidor de partidas (matchmaking) para o Soulcalibur IV (PC/ReXGlue).
+// SCIV Online - matchmaking server for Soulcalibur IV (PC/ReXGlue).
 //
-// Implementa o subconjunto da API do Xenia-WebServices que o runtime usa:
-//   GET    /                                   -> status + sessoes abertas (texto)
-//   GET    /whoami                             -> {"address": "<ip do cliente>"}
-//   GET    /status                             -> jogadores online + sessoes (launcher)
-//   POST   /players                            -> registra jogador
-//   POST   /title/{tid}/sessions               -> cria sessao (host)
-//   POST   /title/{tid}/sessions/search        -> busca sessoes abertas
-//   GET    /title/{tid}/sessions/{id}          -> detalhes da sessao
-//   GET    /title/{tid}/sessions/{id}/details  -> idem
-//   POST   /title/{tid}/sessions/{id}/join     -> jogadores entram
-//   POST   /title/{tid}/sessions/{id}/leave    -> jogadores saem
-//   POST   /title/{tid}/sessions/{id}/modify   -> muda flags/vagas
-//   POST   /title/{tid}/sessions/{id}/heartbeat-> mantem a sessao viva
-//   DELETE /title/{tid}/sessions/{id}          -> apaga sessao
+// Implements the subset of the Xenia-WebServices API that the runtime uses:
+//   GET    /                                   -> status + open sessions (text)
+//   GET    /whoami                             -> {"address": "<client ip>"}
+//   GET    /status                             -> players online + sessions (launcher)
+//   POST   /players                            -> registers a player
+//   POST   /title/{tid}/sessions               -> creates a session (host)
+//   POST   /title/{tid}/sessions/search        -> searches open sessions
+//   GET    /title/{tid}/sessions/{id}          -> session details
+//   GET    /title/{tid}/sessions/{id}/details  -> same
+//   POST   /title/{tid}/sessions/{id}/join     -> players join
+//   POST   /title/{tid}/sessions/{id}/leave    -> players leave
+//   POST   /title/{tid}/sessions/{id}/modify   -> changes flags/slots
+//   POST   /title/{tid}/sessions/{id}/heartbeat-> keeps the session alive
+//   DELETE /title/{tid}/sessions/{id}          -> deletes a session
 //
-// Sem banco de dados: tudo fica em memoria. Sessoes sem atividade expiram.
-// Uso: sciv-server [porta]   (padrao 36000)
+// No database: everything lives in memory. Idle sessions expire.
+// Usage: sciv-server [port]   (default 36000)
 
 #ifdef _WIN32
 #define NOMINMAX
@@ -59,7 +59,7 @@ typedef int sock_t;
 using json = nlohmann::json;
 using Clock = std::chrono::steady_clock;
 
-static constexpr int kSessionTimeoutSec = 15 * 60;  // sem atividade -> expira
+static constexpr int kSessionTimeoutSec = 15 * 60;  // idle -> expires
 
 enum Flags : uint32_t {
   HOST = 0x01,
@@ -73,7 +73,7 @@ struct Player {
   Clock::time_point last_seen = Clock::now();
 };
 
-static constexpr int kPlayerOnlineSec = 10 * 60;  // "online" = visto nos ultimos 10 min
+static constexpr int kPlayerOnlineSec = 10 * 60;  // "online" = seen in the last 10 min
 
 struct Session {
   std::string title_id, id, xuid, gamertag;
@@ -167,7 +167,7 @@ static void ExpireSessions() {
   for (auto it = g_sessions.begin(); it != g_sessions.end();) {
     auto idle = std::chrono::duration_cast<std::chrono::seconds>(now - it->second.last_activity);
     if (idle.count() > kSessionTimeoutSec) {
-      Log("Sessao expirada: " + it->second.id);
+      Log("Session expired: " + it->second.id);
       it = g_sessions.erase(it);
     } else {
       ++it;
@@ -183,7 +183,7 @@ struct Response {
 
 static Response JsonResp(int status, const json& j) { return {status, j.dump()}; }
 static Response Error(int status, const std::string& msg) {
-  Log("ERRO " + std::to_string(status) + ": " + msg);
+  Log("ERROR " + std::to_string(status) + ": " + msg);
   return JsonResp(status, json{{"statusCode", status}, {"message", msg}});
 }
 
@@ -210,24 +210,24 @@ static Response Handle(const std::string& method, const std::string& path,
 
   auto parts = SplitPath(path);
   json req = body.empty() ? json::object() : json::parse(body, nullptr, false);
-  if (req.is_discarded()) return Error(400, "JSON invalido");
+  if (req.is_discarded()) return Error(400, "invalid JSON");
 
   // GET / -> status
   if (parts.empty() && method == "GET") {
     std::ostringstream ss;
-    ss << "SCIV Online - servidor de partidas\n\n";
-    ss << "Jogadores registrados: " << g_players.size() << "\n";
-    ss << "Sessoes abertas: " << g_sessions.size() << "\n\n";
+    ss << "SCIV Online - matchmaking server\n\n";
+    ss << "Registered players: " << g_players.size() << "\n";
+    ss << "Open sessions: " << g_sessions.size() << "\n\n";
     for (auto& [k, s] : g_sessions) {
       ss << "  " << s.id << "  host=" << s.gamertag << " (" << s.host_address << ":" << s.port
-         << ")  flags=0x" << std::hex << s.flags << std::dec << "  vagas publicas "
+         << ")  flags=0x" << std::hex << s.flags << std::dec << "  public slots "
          << s.FilledPublic() << "/" << s.public_slots << "\n";
     }
     Response r{200, ss.str(), "text/plain; charset=utf-8"};
     return r;
   }
 
-  // GET /status  (launcher: quem esta online e partidas abertas)
+  // GET /status  (launcher: who is online and open matches)
   if (parts.size() == 1 && parts[0] == "status" && method == "GET") {
     auto now = Clock::now();
     json players = json::array();
@@ -258,11 +258,11 @@ static Response Handle(const std::string& method, const std::string& path,
     p.gamertag = Str(req, "gamertag");
     p.host_address = Str(req, "hostAddress");
     p.mac_address = Upper(Str(req, "macAddress"));
-    if (!IsHex(p.xuid, 16)) return Error(400, "xuid invalido: " + p.xuid);
+    if (!IsHex(p.xuid, 16)) return Error(400, "invalid xuid: " + p.xuid);
     if (p.host_address.empty()) p.host_address = client_ip;
     p.last_seen = Clock::now();
     g_players[p.xuid] = p;
-    Log("Jogador registrado: " + p.gamertag + " xuid=" + p.xuid + " ip=" + p.host_address);
+    Log("Player registered: " + p.gamertag + " xuid=" + p.xuid + " ip=" + p.host_address);
     return JsonResp(201, json::object());
   }
 
@@ -270,7 +270,7 @@ static Response Handle(const std::string& method, const std::string& path,
   if (parts.size() >= 3 && parts[0] == "title" && parts[2] == "sessions") {
     const std::string tid = Upper(parts[1]);
 
-    // POST /title/{tid}/sessions  (criar)
+    // POST /title/{tid}/sessions  (create)
     if (parts.size() == 3 && method == "POST") {
       Session s;
       s.title_id = tid;
@@ -283,23 +283,23 @@ static Response Handle(const std::string& method, const std::string& path,
       s.port = U32(req, "port");
       s.public_slots = U32(req, "publicSlotsCount");
       s.private_slots = U32(req, "privateSlotsCount");
-      if (!IsHex(s.id, 16)) return Error(400, "sessionId invalido: " + s.id);
+      if (!IsHex(s.id, 16)) return Error(400, "invalid sessionId: " + s.id);
 
       if (!(s.flags & HOST)) {
-        // Cliente "criando" a copia local de uma sessao que vai entrar: nada a fazer.
-        Log("Cliente preparando entrada na sessao " + s.id);
+        // Client "creating" its local copy of a session it is about to join: nothing to do.
+        Log("Client preparing to join session " + s.id);
         return JsonResp(201, json::object());
       }
 
       auto pit = g_players.find(s.xuid);
-      if (pit == g_players.end()) return Error(403, "Jogador nao registrado: " + s.xuid);
+      if (pit == g_players.end()) return Error(403, "Player not registered: " + s.xuid);
       s.gamertag = pit->second.gamertag;
       if (s.host_address.empty()) s.host_address = client_ip;
 
-      // Uma sessao por host: remove sessoes antigas do mesmo xuid (ex.: jogo fechou sem apagar).
+      // One session per host: removes older sessions from the same xuid (e.g. game closed without deleting).
       for (auto it = g_sessions.begin(); it != g_sessions.end();) {
         if (it->second.xuid == s.xuid && it->second.title_id == tid) {
-          Log("Removendo sessao antiga do mesmo host: " + it->second.id);
+          Log("Removing old session from the same host: " + it->second.id);
           it = g_sessions.erase(it);
         } else {
           ++it;
@@ -308,8 +308,8 @@ static Response Handle(const std::string& method, const std::string& path,
 
       Seen(s.xuid);
       g_sessions[tid + "/" + s.id] = s;
-      Log("Sessao criada: " + s.id + " host=" + s.gamertag + " " + s.host_address + ":" +
-          std::to_string(s.port) + " vagas=" + std::to_string(s.public_slots) + "+" +
+      Log("Session created: " + s.id + " host=" + s.gamertag + " " + s.host_address + ":" +
+          std::to_string(s.port) + " slots=" + std::to_string(s.public_slots) + "+" +
           std::to_string(s.private_slots));
       return JsonResp(201, json::object());
     }
@@ -331,8 +331,8 @@ static Response Handle(const std::string& method, const std::string& path,
         arr.push_back(s.ToJson());
         if (arr.size() >= max_results) break;
       }
-      Log("Busca de " + (searcher.empty() ? std::string("?") : searcher) + ": " +
-          std::to_string(arr.size()) + " sessao(oes)");
+      Log("Search by " + (searcher.empty() ? std::string("?") : searcher) + ": " +
+          std::to_string(arr.size()) + " session(s)");
       return JsonResp(201, arr);
     }
 
@@ -342,14 +342,14 @@ static Response Handle(const std::string& method, const std::string& path,
 
       // GET /title/{tid}/sessions/{id}[/details]
       if (method == "GET" && (parts.size() == 4 || (parts.size() == 5 && parts[4] == "details"))) {
-        if (it == g_sessions.end()) return Error(404, "Sessao nao encontrada: " + parts[3]);
+        if (it == g_sessions.end()) return Error(404, "Session not found: " + parts[3]);
         return JsonResp(200, it->second.ToJson());
       }
 
       // DELETE /title/{tid}/sessions/{id}
       if (method == "DELETE" && parts.size() == 4) {
         if (it != g_sessions.end()) {
-          Log("Sessao apagada: " + it->second.id);
+          Log("Session deleted: " + it->second.id);
           g_sessions.erase(it);
         }
         return JsonResp(200, json::object());
@@ -357,7 +357,7 @@ static Response Handle(const std::string& method, const std::string& path,
 
       if (method == "POST" && parts.size() == 5) {
         const std::string action = parts[4];
-        if (it == g_sessions.end()) return Error(404, "Sessao nao encontrada: " + parts[3]);
+        if (it == g_sessions.end()) return Error(404, "Session not found: " + parts[3]);
         Session& s = it->second;
         s.last_activity = Clock::now();
         Seen(s.xuid);
@@ -370,7 +370,7 @@ static Response Handle(const std::string& method, const std::string& path,
           if (action == "join") {
             for (size_t i = 0; i < xuids.size(); i++) {
               s.members[xuids[i]] = i < priv.size() ? priv[i] : false;
-              Log("Entrou na sessao " + s.id + ": " + xuids[i]);
+              Log("Joined session " + s.id + ": " + xuids[i]);
             }
           }
           return JsonResp(201, json::object());
@@ -378,7 +378,7 @@ static Response Handle(const std::string& method, const std::string& path,
         if (action == "leave") {
           for (auto& x : StrArray(req, "xuids")) {
             s.members.erase(x);
-            Log("Saiu da sessao " + s.id + ": " + x);
+            Log("Left session " + s.id + ": " + x);
           }
           return JsonResp(201, json::object());
         }
@@ -386,7 +386,7 @@ static Response Handle(const std::string& method, const std::string& path,
           s.flags = U32(req, "flags", s.flags);
           s.public_slots = U32(req, "publicSlotsCount", s.public_slots);
           s.private_slots = U32(req, "privateSlotsCount", s.private_slots);
-          Log("Sessao modificada: " + s.id);
+          Log("Session modified: " + s.id);
           return JsonResp(201, json::object());
         }
         if (action == "heartbeat") {
@@ -396,7 +396,7 @@ static Response Handle(const std::string& method, const std::string& path,
     }
   }
 
-  return Error(404, "Rota desconhecida: " + method + " " + path);
+  return Error(404, "Unknown route: " + method + " " + path);
 }
 
 static const char* StatusText(int s) {
@@ -415,7 +415,7 @@ static void ServeClient(sock_t c, std::string client_ip) {
   char buf[4096];
   size_t header_end = std::string::npos;
   size_t content_length = 0;
-  // Le cabecalho + corpo (Content-Length).
+  // Reads headers + body (Content-Length).
   while (true) {
     int n = recv(c, buf, sizeof(buf), 0);
     if (n <= 0) break;
@@ -440,7 +440,7 @@ static void ServeClient(sock_t c, std::string client_ip) {
   first >> method >> path;
   std::string body = data.substr(header_end + 4, content_length);
 
-  // Atras de proxy/tunel: respeita X-Forwarded-For.
+  // Behind a proxy/tunnel: honours X-Forwarded-For.
   {
     std::string headers = data.substr(0, header_end);
     std::string lh = Lower(headers);
@@ -485,11 +485,11 @@ int main(int argc, char** argv) {
   addr.sin_addr.s_addr = htonl(INADDR_ANY);
   addr.sin_port = htons((uint16_t)port);
   if (bind(s, (sockaddr*)&addr, sizeof(addr)) != 0) {
-    std::printf("ERRO: nao consegui usar a porta %d (ja esta em uso?)\n", port);
+    std::printf("ERROR: could not use port %d (already in use?)\n", port);
     return 1;
   }
   listen(s, 64);
-  Log("SCIV Online - servidor rodando na porta " + std::to_string(port));
+  Log("SCIV Online - server running on port " + std::to_string(port));
   Log("Teste no navegador: http://127.0.0.1:" + std::to_string(port) + "/");
 
   while (true) {
