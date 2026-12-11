@@ -37,7 +37,9 @@ shortcut appears on your Desktop.
 You need:
 
 1. **Windows 10/11 64-bit**, ~15 GB of free space and internet.
-2. **The disc files** of Soulcalibur IV (Xbox 360) extracted to a folder.
+2. **Your Soulcalibur IV (Xbox 360) disc** in a folder: the `.iso` image (the
+   installer extracts it with [extract-xiso](https://github.com/XboxDev/extract-xiso))
+   or the files already extracted.
 3. **Title update 2**, copied from your Xbox 360: `default.xexp`, in the same
    folder. If your `default.xex` is not patched yet, put `xextool.exe` in the
    folder and the installer applies the patch for you.
@@ -49,8 +51,14 @@ Manual install:
    - pick the game folder;
    - enter the matchmaking server address (or press Enter for your own PC);
    - pick your online name.
-3. The first install downloads the build tools (Git, CMake, Ninja, LLVM and
-   Visual Studio Build Tools) and builds the game: **30 min to 2 h**.
+3. The first install downloads the build tools (Git, CMake, Ninja, LLVM,
+   Visual Studio Build Tools and the Visual C++ runtime) and builds the game:
+   **30 min to 2 h**.
+4. At the end it allows `sciv.exe` and `sciv-server.exe` through Windows
+   Firewall (one permission prompt), so you can host matches.
+
+The game folder must be outside OneDrive, on a path without accents, on a drive
+with at least 12 GB free (the installer checks this).
 
 Afterwards the game folder contains:
 

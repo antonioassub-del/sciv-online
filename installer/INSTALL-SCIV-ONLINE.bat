@@ -48,11 +48,49 @@ if errorlevel 1 (%PAUSA% & exit /b 1)
 
 :: ---------------------------------------------------------------- 2. game folder
 echo.
-echo [2/4] Pick the game folder (the one with default.xex)...
+echo [2/4] Pick the game folder (the one with default.xex, or with your .iso)...
 set "GAME=%SCIV_GAME%"
-if not defined GAME for /f "usebackq delims=" %%p in (`powershell -NoProfile -STA -Command "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = 'Soulcalibur IV folder (the one with default.xex)'; if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }"`) do set "GAME=%%p"
+if not defined GAME for /f "usebackq delims=" %%p in (`powershell -NoProfile -STA -Command "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = 'Soulcalibur IV folder (with default.xex, or with your .iso file)'; if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }"`) do set "GAME=%%p"
 if not defined GAME (
   set /p "GAME=Game folder path: "
+)
+if not exist "%GAME%\" (echo ERROR: folder not found: "%GAME%". & %PAUSA% & exit /b 1)
+
+:: The build needs plain paths and lots of space: check before starting.
+powershell -NoProfile -Command "if ($env:GAME -match '[^\x00-\x7F]') { exit 1 }"
+if errorlevel 1 (
+  echo ERROR: the game folder path has accents or special characters:
+  echo     %GAME%
+  echo   The build tools can fail with paths like that. Move the game folder to a
+  echo   simple path, for example C:\Games\SCIV or D:\Games\SCIV, and run again.
+  %PAUSA% & exit /b 1
+)
+echo "%GAME%" | findstr /i "OneDrive" >nul && (
+  echo ERROR: the game folder is inside OneDrive:
+  echo     %GAME%
+  echo   OneDrive would try to upload the whole build ^(several GB^). Move the game
+  echo   folder out of OneDrive/Desktop, for example to C:\Games\SCIV, and run again.
+  %PAUSA% & exit /b 1
+)
+set "FREEGB="
+for /f "usebackq delims=" %%g in (`powershell -NoProfile -Command "[math]::Floor((Get-PSDrive -Name ((Get-Item -LiteralPath $env:GAME).PSDrive.Name)).Free/1GB)"`) do set "FREEGB=%%g"
+if defined FREEGB if !FREEGB! LSS 12 (
+  echo ERROR: not enough free space on the game folder's drive: !FREEGB! GB free.
+  echo   The build needs about 12 GB there. Free some space, or move the game
+  echo   folder to another drive, and run again.
+  %PAUSA% & exit /b 1
+)
+if defined FREEGB echo     Free space: !FREEGB! GB
+
+:: Only the disc image (.iso)? Extract it here.
+if not exist "%GAME%\default.xex" (
+  set "ISO="
+  for %%i in ("%GAME%\*.iso") do if not defined ISO set "ISO=%%~fi"
+  if defined ISO (
+    echo     Found the disc image: !ISO!
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%REPO%\installer\extract-iso.ps1" -Iso "!ISO!" -Dest "%GAME%" -ToolDir "%GAME%\_sciv_online\tools"
+    if errorlevel 1 (echo ERROR: could not extract the ISO. & %PAUSA% & exit /b 1)
+  )
 )
 if not exist "%GAME%\default.xex" (echo ERROR: default.xex not found in "%GAME%". & %PAUSA% & exit /b 1)
 
@@ -145,6 +183,9 @@ if exist "%GAME%\sciv.toml" (
 >> "%W%\sciv.toml.tmp" echo online_gamertag = "%GAMERTAG%"
 move /y "%W%\sciv.toml.tmp" "%GAME%\sciv.toml" >nul
 
+:: Allow the game and the server through Windows Firewall (one permission prompt)
+powershell -NoProfile -ExecutionPolicy Bypass -File "%REPO%\installer\firewall.ps1" -Game "%GAME%"
+
 (
   echo @echo off
   echo cd /d "%%~dp0"
@@ -197,6 +238,7 @@ where git >nul 2>&1 || set "FALTA=!FALTA! Git.Git"
 where cmake >nul 2>&1 || set "FALTA=!FALTA! Kitware.CMake"
 where ninja >nul 2>&1 || set "FALTA=!FALTA! Ninja-build.Ninja"
 where clang++ >nul 2>&1 || set "FALTA=!FALTA! LLVM.LLVM"
+reg query "HKLM\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64" /v Installed >nul 2>&1 || set "FALTA=!FALTA! Microsoft.VCRedist.2015+.x64"
 set "TEMVS="
 if exist "%VSWHERE%" (
   for /f "usebackq delims=" %%i in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "TEMVS=1"

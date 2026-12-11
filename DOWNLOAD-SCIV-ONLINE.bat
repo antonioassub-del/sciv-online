@@ -26,8 +26,8 @@ echo   -------------------------------------------------------------------------
 echo    BEFORE YOU CONTINUE, YOU NEED:
 echo   --------------------------------------------------------------------------------
 echo    [1] Windows 10 or 11 (64-bit), internet and about 15 GB of free space
-echo    [2] A folder with the Soulcalibur IV (Xbox 360) disc files extracted
-echo        (default.xex, bgm.afs, voice.afs, stage, human...)
+echo    [2] Your Soulcalibur IV (Xbox 360) disc in a folder: either the .iso
+echo        image, or the files already extracted (default.xex, bgm.afs...)
 echo    [3] The game's title update 2, copied from YOUR Xbox 360:
 echo        the default.xexp file, in that same folder
 echo    [4] If your default.xex is not patched yet: xextool.exe in the same
@@ -36,11 +36,13 @@ echo.
 echo   --------------------------------------------------------------------------------
 echo    WHAT HAPPENS NEXT:
 echo   --------------------------------------------------------------------------------
-echo    1. Installs the build tools (Git, CMake, LLVM, Visual Studio Build Tools).
-echo       Windows will ask for permission a few times: accept them.
-echo    2. You pick the game folder.
+echo    1. Installs everything it needs (Git, CMake, LLVM, Visual Studio Build
+echo       Tools, Visual C++ runtime). Windows asks for permission: accept them.
+echo    2. You pick the game folder (an .iso there is extracted for you).
+echo       Use a folder outside OneDrive, on a drive with 12 GB free or more.
 echo    3. Recompiles and builds everything: 30 minutes to 2 hours. Keep the PC on.
-echo    4. A "SCIV Online" shortcut appears on your Desktop. Done!
+echo    4. Allows the game through Windows Firewall (one more permission) and
+echo       creates the "SCIV Online" shortcut on your Desktop. Done!
 echo.
 echo   Project: https://github.com/%REPO%
 echo.
