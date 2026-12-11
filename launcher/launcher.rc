@@ -1,0 +1,2 @@
+// Launcher icon (resource 1, loaded by platform_win32.cpp)
+1 ICON "sciv-online.ico"

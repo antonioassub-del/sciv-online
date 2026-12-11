@@ -424,7 +424,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
   WNDCLASSEXW wc = {sizeof(wc), CS_CLASSDC, WndProc, 0L, 0L, inst, nullptr, nullptr, nullptr,
                     nullptr, L"SCIVOnlineLauncher", nullptr};
-  wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
+  wc.hIcon = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON),
+                               GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR);
+  wc.hIconSm = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
+                                 GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
   RegisterClassExW(&wc);
   HWND hwnd = CreateWindowW(wc.lpszClassName, L"Soulcalibur IV Online", WS_OVERLAPPEDWINDOW, 100,
                             100, (int)(1100 * scale), (int)(720 * scale), nullptr, nullptr, inst,

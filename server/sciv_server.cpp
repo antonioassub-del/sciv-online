@@ -219,8 +219,9 @@ static Response Handle(const std::string& method, const std::string& path,
     ss << "Registered players: " << g_players.size() << "\n";
     ss << "Open sessions: " << g_sessions.size() << "\n\n";
     for (auto& [k, s] : g_sessions) {
-      ss << "  " << s.id << "  host=" << s.gamertag << " (" << s.host_address << ":" << s.port
-         << ")  flags=0x" << std::hex << s.flags << std::dec << "  public slots "
+      // No IP addresses here: this page is public.
+      ss << "  host=" << s.gamertag << "  flags=0x" << std::hex << s.flags << std::dec
+         << "  public slots "
          << s.FilledPublic() << "/" << s.public_slots << "\n";
     }
     Response r{200, ss.str(), "text/plain; charset=utf-8"};
@@ -239,8 +240,13 @@ static Response Handle(const std::string& method, const std::string& path,
       players.push_back(json{{"gamertag", p.gamertag}, {"xuid", p.xuid},
                              {"lastSeenSeconds", ago}, {"hosting", hosting}});
     }
+    // Public list: no IP addresses or ports. The game only receives the host
+    // address through session search, at the moment it joins a match.
     json sessions = json::array();
-    for (auto& [k, s] : g_sessions) sessions.push_back(s.ToJson());
+    for (auto& [k, s] : g_sessions)
+      sessions.push_back(json{{"gamertag", s.gamertag},
+                              {"publicSlotsCount", s.public_slots},
+                              {"filledPublicSlotsCount", s.FilledPublic()}});
     return JsonResp(200, json{{"server", "SCIV Online"},
                               {"players", players},
                               {"sessions", sessions}});

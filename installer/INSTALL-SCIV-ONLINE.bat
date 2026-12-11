@@ -304,6 +304,8 @@ echo === matchmaking server
 clang++ -std=c++17 -O2 -I "%W%\src\thirdparty\inja\third_party\include\nlohmann" "%REPO%\server\sciv_server.cpp" -o "%W%\sciv-server.exe" -lws2_32 || exit /b 1
 echo === launcher
 set "IMG=%W%\src\thirdparty\imgui"
-clang++ -std=c++17 -O2 -DUNICODE -D_UNICODE -I "%IMG%" -I "%IMG%\backends" -I "%REPO%\launcher" -I "%W%\src\thirdparty\inja\third_party\include\nlohmann" "%REPO%\launcher\launcher.cpp" "%REPO%\launcher\platform_win32.cpp" "%IMG%\imgui.cpp" "%IMG%\imgui_draw.cpp" "%IMG%\imgui_tables.cpp" "%IMG%\imgui_widgets.cpp" "%IMG%\backends\imgui_impl_win32.cpp" "%IMG%\backends\imgui_impl_dx11.cpp" -o "%W%\SCIV-Online.exe" -ld3d11 -ldxgi -ld3dcompiler -ldwmapi -lwinhttp -luser32 -lgdi32 -lshell32 -lole32 -Wl,/SUBSYSTEM:WINDOWS || exit /b 1
+set "RESARG="
+llvm-rc /FO "%W%\launcher.res" "%REPO%\launcher\launcher.rc" && set RESARG="%W%\launcher.res"
+clang++ -std=c++17 -O2 -DUNICODE -D_UNICODE -I "%IMG%" -I "%IMG%\backends" -I "%REPO%\launcher" -I "%W%\src\thirdparty\inja\third_party\include\nlohmann" "%REPO%\launcher\launcher.cpp" "%REPO%\launcher\platform_win32.cpp" "%IMG%\imgui.cpp" "%IMG%\imgui_draw.cpp" "%IMG%\imgui_tables.cpp" "%IMG%\imgui_widgets.cpp" "%IMG%\backends\imgui_impl_win32.cpp" "%IMG%\backends\imgui_impl_dx11.cpp" %RESARG% -o "%W%\SCIV-Online.exe" -ld3d11 -ldxgi -ld3dcompiler -ldwmapi -lwinhttp -luser32 -lgdi32 -lshell32 -lole32 -Wl,/SUBSYSTEM:WINDOWS || exit /b 1
 echo === %date% %time% end
 exit /b 0
