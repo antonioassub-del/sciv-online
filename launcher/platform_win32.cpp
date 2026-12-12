@@ -317,7 +317,23 @@ int RunAndWait(const std::string& cmdline, const std::string& workdir) {
 }
 
 void SetEnv(const std::string& name, const std::string& value) {
-  SetEnvironmentVariableW(W(name).c_str(), W(value).c_str());
+  SetEnvironmentVariableW(W(name).c_str(), value.empty() ? nullptr : W(value).c_str());
+}
+
+bool ControllerConnected(int index) {
+  // XInput loaded on demand, so the launcher still opens on PCs without it.
+  using GetStateFn = DWORD(WINAPI*)(DWORD, void*);
+  static GetStateFn get_state = [] {
+    for (const wchar_t* dll : {L"xinput1_4.dll", L"xinput1_3.dll", L"xinput9_1_0.dll"}) {
+      if (HMODULE m = LoadLibraryW(dll)) {
+        if (auto f = reinterpret_cast<GetStateFn>(GetProcAddress(m, "XInputGetState"))) return f;
+      }
+    }
+    return GetStateFn(nullptr);
+  }();
+  if (!get_state || index < 0 || index > 3) return false;
+  unsigned char state[16] = {};  // XINPUT_STATE
+  return get_state(DWORD(index), state) == ERROR_SUCCESS;
 }
 
 void OpenUrl(const std::string& url) {

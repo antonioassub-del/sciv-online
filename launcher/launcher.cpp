@@ -5,7 +5,7 @@
 //   Online       - name, server, players online and open matches
 //   Updates      - downloads the new version from GitHub and rebuilds
 //   Characters   - (coming soon) share created characters
-//   Tower Co-op  - (coming soon) Tower of Lost Souls with a friend
+//   Tower Co-op  - Tower of Lost Souls with a friend (two controllers / Parsec)
 
 #include "launcher.h"
 
@@ -242,11 +242,14 @@ void StopLocalServer() {
 
 bool GameRunning() { return g->game && g->game->Running(); }
 
-void PlayGame() {
+void PlayGame(bool coop = false) {
   if (GameRunning()) return;
   if (g->settings_dirty) SaveSettings();
-  if (g->host_server) StartLocalServer();
+  if (g->host_server && !coop) StartLocalServer();
+  // The game reads SCIV_COOP at start: Tower co-op already on.
+  plat::SetEnv("SCIV_COOP", coop ? "1" : "");
   g->game = plat::Start("\"" + Join(g->game_dir, "sciv.exe") + "\"", g->game_dir, false, false);
+  plat::SetEnv("SCIV_COOP", "");
 }
 
 // ---------------------------------------------------------------- update
@@ -562,6 +565,58 @@ void TabUpdates() {
   }
 }
 
+void TabCoop() {
+  ImGui::Spacing();
+  if (!g->game_installed) {
+    ImGui::TextColored(kWarn, "The game is not installed in this folder yet.");
+    return;
+  }
+  ImGui::TextWrapped("Climb the Tower of Lost Souls with a friend: each player controls one of the "
+                     "fighters in your team. When the player in control presses the switch button "
+                     "(RB), the fighter that comes in belongs to the other player.");
+  ImGui::Spacing();
+
+  // Controllers (checked once per second).
+  static double last_check = -10;
+  static bool pad[2] = {};
+  if (ImGui::GetTime() - last_check > 1.0) {
+    last_check = ImGui::GetTime();
+    pad[0] = plat::ControllerConnected(0);
+    pad[1] = plat::ControllerConnected(1);
+  }
+  SectionTitle("Controllers");
+  for (int i = 0; i < 2; ++i) {
+    StatusDot(pad[i]);
+    ImGui::Text("Controller %d: %s", i + 1, pad[i] ? "connected" : "not found");
+  }
+  if (!pad[1]) {
+    ImGui::TextColored(kGrey, "Plug in a second controller, or have your friend connect with Parsec (below).");
+  }
+  ImGui::Spacing();
+
+  float w = ImGui::GetContentRegionAvail().x;
+  bool running = GameRunning();
+  if (BigButton(running ? "GAME RUNNING" : "PLAY TOWER CO-OP", ImVec2(w, 80), !running)) PlayGame(true);
+  ImGui::Spacing();
+
+  SectionTitle("How to play");
+  ImGui::BulletText("Go to Tower of Lost Souls and pick a team of 2 or 3 fighters.");
+  ImGui::BulletText("Controller 1 starts with the first fighter.");
+  ImGui::BulletText("Press RB to switch: the next fighter goes to the other controller (it vibrates).");
+  ImGui::BulletText("START pauses from either controller.");
+  ImGui::BulletText("F10 turns co-op off/on during the game. F11 swaps controllers if they get out of step.");
+  ImGui::TextColored(kGrey, "Keep the switch button on RB (the game's default) in the game options.");
+  ImGui::Spacing();
+
+  SectionTitle("Play with a friend online");
+  ImGui::TextWrapped("Use Parsec (free): it streams your screen to your friend and their controller "
+                     "shows up on your PC as controller 2.");
+  ImGui::BulletText("You and your friend install Parsec and create accounts.");
+  ImGui::BulletText("Add each other as friends, then your friend connects to your PC.");
+  ImGui::BulletText("In Parsec, allow your friend to use a gamepad. Then press PLAY TOWER CO-OP.");
+  if (ImGui::Button("Get Parsec")) plat::OpenUrl("https://parsec.app/downloads");
+}
+
 void TabComingSoon(const char* title, const char* text) {
   ImGui::Spacing();
   SectionTitle(title);
@@ -665,9 +720,7 @@ void LauncherFrame() {
       ImGui::EndTabItem();
     }
     if (ImGui::BeginTabItem("  Tower Co-op  ")) {
-      TabComingSoon("Tower of Lost Souls co-op",
-                    "Climb the Tower of Lost Souls with a friend online: each player controls one "
-                    "of the tag-team fighters (switch).");
+      TabCoop();
       ImGui::EndTabItem();
     }
     ImGui::EndTabBar();

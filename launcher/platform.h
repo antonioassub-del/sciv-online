@@ -39,7 +39,9 @@ class Process {
 std::unique_ptr<Process> Start(const std::string& cmdline, const std::string& workdir,
                                bool hidden, bool capture);
 int RunAndWait(const std::string& cmdline, const std::string& workdir);  // hidden
-void SetEnv(const std::string& name, const std::string& value);
+void SetEnv(const std::string& name, const std::string& value);  // empty value removes it
+// Is XInput controller 0..3 plugged in?
+bool ControllerConnected(int index);
 void OpenUrl(const std::string& url);
 void OpenFolder(const std::string& path);
 

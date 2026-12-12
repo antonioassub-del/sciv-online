@@ -101,19 +101,379 @@ index 0aafb99..4d943a0 100644
 +  }
 +  p[88] = new_muscularity;
 +}
+diff --git a/src/input/input_system.cpp b/src/input/input_system.cpp
+index 6fd787b..5c1808a 100644
+--- a/src/input/input_system.cpp
++++ b/src/input/input_system.cpp
+@@ -23,12 +23,332 @@
+ #include <rex/input/xinput/xinput_input_driver.h>
+ #include <rex/logging.h>
+ 
++#include <atomic>
++#include <chrono>
++#include <cstdlib>
++#include <cstring>
++#include <thread>
++#include <vector>
++
++#include <fmt/format.h>
++#include <string>
++
++#include <rex/system/kernel_state.h>
++#if defined(_WIN32)
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#include <windows.h>
++#endif
++
++// SCIV Online rollback probe: how often (and from which threads) the game reads
++// each controller. Logged every 10 s.
++namespace {
++std::atomic<uint32_t> g_rb_calls[4];
++std::atomic<uint32_t> g_rb_tid[4];
++std::atomic<int64_t> g_rb_last_log{0};
++void RbInputProbe(uint32_t user_index) {
++  static const bool dev = [] { const char* e = std::getenv("SCIV_DEV"); return e && e[0] == '1'; }();
++  if (!dev) return;
++  if (user_index < 4) {
++    g_rb_calls[user_index].fetch_add(1, std::memory_order_relaxed);
++#if defined(_WIN32)
++    g_rb_tid[user_index].store(GetCurrentThreadId(), std::memory_order_relaxed);
++#endif
++  }
++  const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
++                          std::chrono::steady_clock::now().time_since_epoch()).count();
++  int64_t last = g_rb_last_log.load(std::memory_order_relaxed);
++  if (last == 0) { g_rb_last_log.compare_exchange_strong(last, now); return; }
++  if (now - last < 10000 || !g_rb_last_log.compare_exchange_strong(last, now)) return;
++  const double secs = double(now - last) / 1000.0;
++  REXLOG_INFO("[rbprobe] input reads/s: P1={:.1f} P2={:.1f} P3={:.1f} P4={:.1f} | thread P1={} P2={}",
++              g_rb_calls[0].exchange(0) / secs, g_rb_calls[1].exchange(0) / secs,
++              g_rb_calls[2].exchange(0) / secs, g_rb_calls[3].exchange(0) / secs,
++              g_rb_tid[0].load(), g_rb_tid[1].load());
++}
++}  // namespace
++
++// SCIV Online rollback test: savestates.
++//   F5 = save "logic" state (game heap + XEX globals)   F6 = load it
++//   F7 = save "full" state (logic + GPU/physical memory) F8 = load it
++// Save/load run on the game's main thread at the start of a frame (when it
++// reads P1's controller), so the main loop is parked while memory is copied.
++// Thread stacks (0x70000000-0x7FFFFFFF) are never touched.
++namespace sciv_savestate {
++struct Run { uint8_t* host; size_t size; size_t off; };
++struct Snapshot { std::vector<Run> runs; std::vector<uint8_t> data; bool valid = false; uint64_t frame = 0; };
++Snapshot g_snap[2];
++std::atomic<int> g_request{0};
++std::atomic<bool> g_watch_started{false};
++uint64_t g_frame = 0;
++
++#if defined(_WIN32)
++void Collect(std::vector<Run>& runs, size_t& total, uint8_t* base, uint64_t size) {
++  uint8_t* p = base;
++  uint8_t* end = base + size;
++  while (p < end) {
++    MEMORY_BASIC_INFORMATION mbi{};
++    if (!VirtualQuery(p, &mbi, sizeof(mbi))) break;
++    uint8_t* rb = static_cast<uint8_t*>(mbi.BaseAddress);
++    uint8_t* re = std::min(end, rb + mbi.RegionSize);
++    const DWORD prot = mbi.Protect & 0xFF;
++    const bool writable = mbi.State == MEM_COMMIT && !(mbi.Protect & PAGE_GUARD) &&
++                          (prot == PAGE_READWRITE || prot == PAGE_EXECUTE_READWRITE);
++    if (writable) {
++      uint8_t* s = std::max(rb, p);
++      runs.push_back({s, size_t(re - s), total});
++      total += size_t(re - s);
++    }
++    p = re;
++  }
++}
++
++void Layout(bool full, std::vector<Run>& runs, size_t& total) {
++  auto* ks = rex::system::kernel_state();
++  uint8_t* v = ks->memory()->virtual_membase();
++  Collect(runs, total, v + 0x40000000ull, 0x30000000ull);  // game heap (stacks excluded)
++  Collect(runs, total, v + 0x80000000ull, 0x10000000ull);  // XEX writable data (globals)
++  if (full) Collect(runs, total, ks->memory()->physical_membase(), 0x20000000ull);
++}
++
++void Save(int slot) {
++  auto t0 = std::chrono::steady_clock::now();
++  Snapshot& s = g_snap[slot];
++  s.runs.clear();
++  size_t total = 0;
++  Layout(slot == 1, s.runs, total);
++  s.data.resize(total);
++  HANDLE self = GetCurrentProcess();
++  size_t failed = 0;
++  for (auto& r : s.runs) {
++    SIZE_T got = 0;
++    if (!ReadProcessMemory(self, r.host, s.data.data() + r.off, r.size, &got) || got != r.size) ++failed;
++  }
++  s.valid = true;
++  s.frame = g_frame;
++  double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
++  REXLOG_INFO("[savestate] SAVE {} at frame {}: {} MB in {} ranges, {:.1f} ms, {} failed",
++              slot ? "full" : "logic", g_frame, total >> 20, s.runs.size(), ms, failed);
++  MessageBeep(MB_OK);
++}
++
++void Load(int slot) {
++  Snapshot& s = g_snap[slot];
++  if (!s.valid) { REXLOG_INFO("[savestate] nothing saved in slot {}", slot ? "full" : "logic"); MessageBeep(MB_ICONHAND); return; }
++  auto t0 = std::chrono::steady_clock::now();
++  // Pages committed now but not at save time are left as they are; pages that
++  // went away make WriteProcessMemory fail instead of crashing.
++  std::vector<Run> now; size_t now_total = 0;
++  Layout(slot == 1, now, now_total);
++  // Safety: if the game allocated/freed memory since the save, restoring would
++  // leave the game pointing at objects that no longer exist. Refuse instead.
++  bool same = now.size() == s.runs.size();
++  for (size_t i = 0; same && i < now.size(); ++i)
++    same = now[i].host == s.runs[i].host && now[i].size == s.runs[i].size;
++  if (!same) {
++    REXLOG_INFO("[savestate] LOAD {} refused: memory layout changed since the save (frame {} -> {}, {} -> {} ranges). "
++                "Press F6 sooner after F5, in the same round.",
++                slot ? "full" : "logic", s.frame, g_frame, s.runs.size(), now.size());
++    for (size_t i = 0; i < std::max(now.size(), s.runs.size()); ++i) {
++      auto fmt_run = [](const std::vector<Run>& v, size_t k) {
++        return k < v.size() ? fmt::format("{:p}+{:X}", (void*)v[k].host, v[k].size) : std::string("-");
++      };
++      REXLOG_INFO("[savestate]   range {}: saved {} | now {}", i, fmt_run(s.runs, i), fmt_run(now, i));
++    }
++    MessageBeep(MB_ICONHAND);
++    return;
++  }
++  HANDLE self = GetCurrentProcess();
++  size_t failed = 0;
++  for (auto& r : s.runs) {
++    SIZE_T put = 0;
++    if (!WriteProcessMemory(self, r.host, s.data.data() + r.off, r.size, &put) || put != r.size) ++failed;
++  }
++  double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
++  REXLOG_INFO("[savestate] LOAD {} (saved at frame {}, now frame {}): {} MB, {:.1f} ms, {} failed ranges, layout {} -> {} ranges",
++              slot ? "full" : "logic", s.frame, g_frame, s.data.size() >> 20, ms, failed, s.runs.size(), now.size());
++  MessageBeep(MB_ICONASTERISK);
++}
++
++void Watch() {
++  bool prev[4] = {};
++  const int keys[4] = {VK_F5, VK_F6, VK_F7, VK_F8};
++  for (;;) {
++    std::this_thread::sleep_for(std::chrono::milliseconds(20));
++    for (int i = 0; i < 4; ++i) {
++      bool down = (GetAsyncKeyState(keys[i]) & 0x8000) != 0;
++      if (down && !prev[i]) g_request = i + 1;  // 1 save logic, 2 load logic, 3 save full, 4 load full
++      prev[i] = down;
++    }
++  }
++}
++#endif
++
++// Called on every P1 controller read (once per frame, game main thread).
++void OnFrame() {
++#if defined(_WIN32)
++  // Developer-only for now (it can freeze the game): set SCIV_DEV=1 to enable.
++  static const bool dev = [] { const char* e = std::getenv("SCIV_DEV"); return e && e[0] == '1'; }();
++  if (!dev) return;
++  if (!g_watch_started.exchange(true)) {
++    std::thread(Watch).detach();
++    REXLOG_INFO("[savestate] ready: F5/F6 save/load logic state, F7/F8 save/load full state");
++  }
++  ++g_frame;
++  switch (g_request.exchange(0)) {
++    case 1: Save(0); break;
++    case 2: Load(0); break;
++    case 3: Save(1); break;
++    case 4: Load(1); break;
++    default: break;
++  }
++#endif
++}
++}  // namespace sciv_savestate
++
++
+ REXCVAR_DEFINE_STRING(input_backend, "sdl", "Input", "Input backend: sdl, xinput")
+     .allowed({"sdl", "xinput"});
+ 
+ REXCVAR_DEFINE_BOOL(guide_button, false, "Input", "Enable guide button pass-through");
+ namespace rex::input {
+ 
++// SCIV Online: Tower of Lost Souls co-op (one PC, two controllers).
++// F10 turns it on/off. While on, the game only sees "player 1", and that is
++// whoever owns the active fighter: controller 1 starts, and every time the
++// owner presses the switch button (RB, the game's default) the fighter that
++// comes in belongs to the other controller. Start works from both pads.
++// F11 swaps the owner by hand if they ever get out of step.
++// For online, the friend joins with Steam Remote Play Together or Parsec:
++// their pad shows up as controller 2.
++namespace sciv_coop {
++using rex::input::X_INPUT_STATE;
++using rex::input::X_INPUT_VIBRATION;
++constexpr uint16_t kSwitch = 0x0200;  // RB
++constexpr uint16_t kStart = 0x0010;
++std::atomic<bool> g_enabled{false};
++std::atomic<int> g_owner{0};
++std::atomic<bool> g_force_swap{false};
++std::atomic<bool> g_watch_started{false};
++thread_local bool t_raw = false;
++bool g_prev_switch = false;
++bool g_handoff_pending = false;
++uint32_t g_packet = 1;
++rex::input::X_INPUT_GAMEPAD g_last{};
++int g_rumble_frames = 0;
++int g_rumble_user = -1;
++
++void Rumble(rex::input::InputSystem* self, int user, bool on) {
++  X_INPUT_VIBRATION v{};
++  v.left_motor_speed = on ? 0x9000 : 0;
++  v.right_motor_speed = on ? 0x9000 : 0;
++  t_raw = true;
++  self->SetState(uint32_t(user), &v);
++  t_raw = false;
++}
++
++void Announce(rex::input::InputSystem* self, int owner) {
++  REXLOG_INFO("[coop] fighter now controlled by controller {}", owner + 1);
++#if defined(_WIN32)
++  MessageBeep(owner == 0 ? MB_OK : MB_ICONASTERISK);
++#endif
++  if (g_rumble_user >= 0) Rumble(self, g_rumble_user, false);
++  g_rumble_user = owner;
++  g_rumble_frames = 12;  // ~0.2 s buzz on the controller that now plays
++  Rumble(self, owner, true);
++}
++
++#if defined(_WIN32)
++void Watch() {
++  bool prev10 = false, prev11 = false;
++  for (;;) {
++    std::this_thread::sleep_for(std::chrono::milliseconds(30));
++    bool d10 = (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
++    bool d11 = (GetAsyncKeyState(VK_F11) & 0x8000) != 0;
++    if (d10 && !prev10) {
++      bool on = !g_enabled.load();
++      g_owner = 0;
++      g_enabled = on;
++      REXLOG_INFO("[coop] Tower co-op {}", on ? "ON (controller 1 starts, RB passes the fighter)" : "OFF");
++      MessageBeep(on ? MB_ICONASTERISK : MB_ICONHAND);
++    }
++    if (d11 && !prev11 && g_enabled) g_force_swap = true;
++    prev10 = d10;
++    prev11 = d11;
++  }
++}
++#endif
++
++void StartWatch() {
++#if defined(_WIN32)
++  if (!g_watch_started.exchange(true)) {
++    std::thread(Watch).detach();
++    REXLOG_INFO("[coop] ready: F10 = Tower co-op on/off, F11 = swap controllers by hand");
++    // Started from the launcher's "PLAY TOWER CO-OP" button.
++    if (const char* e = std::getenv("SCIV_COOP"); e && e[0] == '1') {
++      g_enabled = true;
++      REXLOG_INFO("[coop] Tower co-op ON (started from the launcher)");
++    }
++  }
++#endif
++}
++
++// Returns the routed state for the game's player 1 (user_index 0).
++X_RESULT Route(rex::input::InputSystem* self, uint32_t user_index, X_INPUT_STATE* out_state) {
++  X_INPUT_STATE s[2] = {};
++  X_RESULT r[2];
++  t_raw = true;
++  r[0] = self->GetState(0, &s[0]);
++  r[1] = self->GetState(1, &s[1]);
++  t_raw = false;
++  if (user_index != 0) return X_ERROR_DEVICE_NOT_CONNECTED;  // the game sees one player
++
++  if (g_rumble_frames > 0 && --g_rumble_frames == 0 && g_rumble_user >= 0) {
++    Rumble(self, g_rumble_user, false);
++    g_rumble_user = -1;
++  }
++
++  int own = g_owner;
++  if (g_force_swap.exchange(false)) {
++    own ^= 1;
++    g_owner = own;
++    g_handoff_pending = false;
++    Announce(self, own);
++  }
++
++  const bool own_ok = r[own] == X_ERROR_SUCCESS;
++  X_INPUT_STATE out = own_ok ? s[own] : X_INPUT_STATE{};
++  uint16_t buttons = uint16_t(out.gamepad.buttons);
++  if (r[own ^ 1] == X_ERROR_SUCCESS && (uint16_t(s[own ^ 1].gamepad.buttons) & kStart)) buttons |= kStart;
++
++  // Hand the fighter over when the owner releases the switch button, so the
++  // game sees the whole press first.
++  const bool sw = (uint16_t(out.gamepad.buttons) & kSwitch) != 0;
++  if (sw && !g_prev_switch) g_handoff_pending = true;
++  if (!sw && g_handoff_pending) {
++    g_handoff_pending = false;
++    own ^= 1;
++    g_owner = own;
++    Announce(self, own);
++  }
++  g_prev_switch = sw;
++
++  out.gamepad.buttons = buttons;
++  if (std::memcmp(&out.gamepad, &g_last, sizeof(g_last)) != 0) {
++    ++g_packet;
++    g_last = out.gamepad;
++  }
++  out.packet_number = g_packet;
++  if (out_state) *out_state = out;
++  return (own_ok || r[own ^ 1] == X_ERROR_SUCCESS) ? X_ERROR_SUCCESS : r[own];
++}
++}  // namespace sciv_coop
++
++
+ InputSystem::InputSystem(rex::ui::Window* window) : window_(window) {}
+ 
+ InputSystem::~InputSystem() = default;
+@@ -77,6 +397,12 @@ X_RESULT InputSystem::GetCapabilities(uint32_t user_index, uint32_t flags,
+ 
+ X_RESULT InputSystem::GetState(uint32_t user_index, X_INPUT_STATE* out_state) {
+   SCOPE_profile_cpu_f("hid");
++  if (!sciv_coop::t_raw) {
++    RbInputProbe(user_index);
++    sciv_coop::StartWatch();
++    if (user_index == 0) sciv_savestate::OnFrame();
++    if (sciv_coop::g_enabled && user_index <= 1) return sciv_coop::Route(this, user_index, out_state);
++  }
+ 
+   bool any_connected = false;
+   bool first_result = true;
+@@ -129,6 +455,8 @@ X_RESULT InputSystem::GetState(uint32_t user_index, X_INPUT_STATE* out_state) {
+ 
+ X_RESULT InputSystem::SetState(uint32_t user_index, X_INPUT_VIBRATION* vibration) {
+   SCOPE_profile_cpu_f("hid");
++  // Co-op: the game's rumble goes to whoever controls the fighter.
++  if (!sciv_coop::t_raw && sciv_coop::g_enabled && user_index == 0) user_index = uint32_t(sciv_coop::g_owner.load());
+ 
+   bool any_connected = false;
+   for (auto& driver : drivers_) {
 diff --git a/src/kernel/CMakeLists.txt b/src/kernel/CMakeLists.txt
-index 99ea636..f6e5650 100644
+index 99ea636..a153fe5 100644
 --- a/src/kernel/CMakeLists.txt
 +++ b/src/kernel/CMakeLists.txt
-@@ -23,6 +23,7 @@ set(REXKERNEL_SOURCES
+@@ -23,6 +23,8 @@ set(REXKERNEL_SOURCES
      xam/xam_video.cpp
      xam/xam_voice.cpp
      xam/xam_misc.cpp
 +    xam/sciv_online.cpp
++    xam/sciv_rbprobe.cpp
      xam/apps/xam_app.cpp
      xam/apps/xgi_app.cpp
      xam/apps/xlivebase_app.cpp
-@@ -67,3 +68,7 @@ list(TRANSFORM REXKERNEL_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+@@ -67,3 +69,7 @@ list(TRANSFORM REXKERNEL_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
  target_sources(rexruntime PRIVATE ${REXKERNEL_SOURCES})
  
  target_link_libraries(rexruntime PRIVATE o1heap rexcore rexfilesystem rexgraphics rexui rexaudio rexinput imgui)
@@ -168,10 +528,10 @@ index ea25e12..221ce6f 100644
        // Doesn't seem to set anything in the given buffer, probably only takes
 diff --git a/src/kernel/xam/sciv_online.cpp b/src/kernel/xam/sciv_online.cpp
 new file mode 100644
-index 0000000..3c96182
+index 0000000..e8f32c9
 --- /dev/null
 +++ b/src/kernel/xam/sciv_online.cpp
-@@ -0,0 +1,1175 @@
+@@ -0,0 +1,1177 @@
 +/**
 + * SCIV Online - matchmaking do Soulcalibur IV no runtime do ReXGlue.
 + *
@@ -193,6 +553,7 @@ index 0000000..3c96182
 +#define NOMINMAX
 +#endif
 +#include "sciv_online.h"
++#include "sciv_rbprobe.h"
 +
 +#include <algorithm>
 +#include <array>
@@ -762,6 +1123,7 @@ index 0000000..3c96182
 +}
 +
 +void EnsureStarted() {
++  sciv::rbprobe::Start();
 +  GetIdentity();
 +  RegisterPlayer();
 +}
@@ -1413,6 +1775,275 @@ index 0000000..b60053a
 +}  // namespace xam
 +}  // namespace kernel
 +}  // namespace rex
+diff --git a/src/kernel/xam/sciv_rbprobe.cpp b/src/kernel/xam/sciv_rbprobe.cpp
+new file mode 100644
+index 0000000..da809d0
+--- /dev/null
++++ b/src/kernel/xam/sciv_rbprobe.cpp
+@@ -0,0 +1,250 @@
++// SCIV Online - rollback feasibility probe (stage 1).
++//
++// Press F9 during a fight. For ~12 seconds a background thread repeatedly
++// hashes every committed 4 KB page of guest memory and logs:
++//   - how much memory the game has committed (per region),
++//   - how much of it changes between passes (the per-frame "dirty" size),
++//   - which contiguous ranges change most often (candidate fight state),
++// so we can tell whether save/load-state for rollback is affordable.
++// It only reads guest memory; it never writes to it.
++
++#include "sciv_rbprobe.h"
++
++#include <algorithm>
++#include <atomic>
++#include <chrono>
++#include <cstdint>
++#include <cstdlib>
++#include <cstring>
++#include <thread>
++#include <vector>
++
++#include <rex/logging.h>
++#include <rex/system/kernel_state.h>
++
++#if defined(_WIN32)
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#include <windows.h>
++#endif
++
++namespace sciv::rbprobe {
++
++#if defined(_WIN32)
++
++namespace {
++
++constexpr size_t kPage = 4096;
++constexpr int kProbeSeconds = 12;
++
++struct Region {
++  const char* name;
++  uint8_t* host;     // host base of the region
++  uint64_t guest;    // guest base (for printing)
++  uint64_t size;     // bytes
++};
++
++struct Page {
++  const uint8_t* host;
++  uint64_t guest;
++  uint16_t region;
++};
++
++std::atomic<bool> g_started{false};
++std::atomic<bool> g_running{false};
++
++// Fast 64-bit hash of one 4 KB page (not cryptographic, just change detection).
++inline uint64_t HashPage(const uint8_t* p) {
++  const uint64_t* w = reinterpret_cast<const uint64_t*>(p);
++  uint64_t a = 0x9E3779B97F4A7C15ull, b = 0xC2B2AE3D27D4EB4Full;
++  for (size_t i = 0; i < kPage / 8; i += 2) {
++    a = (a ^ w[i]) * 0x100000001B3ull;
++    b = (b ^ w[i + 1]) * 0xFF51AFD7ED558CCDull;
++  }
++  return a ^ (b >> 1);
++}
++
++// Committed, readable host pages inside [base, base+size).
++void CollectPages(const Region& r, uint16_t idx, std::vector<Page>& out) {
++  uint8_t* p = r.host;
++  uint8_t* end = r.host + r.size;
++  while (p < end) {
++    MEMORY_BASIC_INFORMATION mbi{};
++    if (!VirtualQuery(p, &mbi, sizeof(mbi))) break;
++    uint8_t* rb = static_cast<uint8_t*>(mbi.BaseAddress);
++    uint8_t* re = std::min(end, rb + mbi.RegionSize);
++    const DWORD prot = mbi.Protect & 0xFF;
++    const bool readable = mbi.State == MEM_COMMIT && !(mbi.Protect & PAGE_GUARD) &&
++                          prot != PAGE_NOACCESS && prot != 0;
++    if (readable) {
++      for (uint8_t* q = std::max(rb, p); q + kPage <= re; q += kPage) {
++        out.push_back({q, r.guest + uint64_t(q - r.host), idx});
++      }
++    }
++    p = re;
++  }
++}
++
++void RunProbe() {
++  auto* ks = rex::system::kernel_state();
++  if (!ks || !ks->memory()) return;
++  auto* mem = ks->memory();
++  uint8_t* vbase = mem->virtual_membase();
++  uint8_t* pbase = mem->physical_membase();
++
++  // Guest virtual heaps + XEX image (globals live in the image data sections)
++  // + physical memory. 0xA0000000+ are aliases of physical: skipped.
++  const Region regions[] = {
++      {"virtual 0x00000000", vbase + 0x00000000ull, 0x00000000ull, 0x40000000ull},
++      {"virtual 0x40000000", vbase + 0x40000000ull, 0x40000000ull, 0x40000000ull},
++      {"xex     0x80000000", vbase + 0x80000000ull, 0x80000000ull, 0x10000000ull},
++      {"xex     0x90000000", vbase + 0x90000000ull, 0x90000000ull, 0x10000000ull},
++      {"physical          ", pbase, 0x00000000ull, 0x20000000ull},
++  };
++  constexpr int kRegions = sizeof(regions) / sizeof(regions[0]);
++
++  std::vector<Page> pages;
++  pages.reserve(1 << 18);
++  for (int i = 0; i < kRegions; ++i) CollectPages(regions[i], uint16_t(i), pages);
++
++  uint64_t per_region[kRegions] = {};
++  for (auto& pg : pages) per_region[pg.region] += kPage;
++  REXKRNL_INFO("[rbprobe] committed: {} MB in {} pages", pages.size() * kPage >> 20, pages.size());
++  for (int i = 0; i < kRegions; ++i) {
++    REXKRNL_INFO("[rbprobe]   {} : {} MB", regions[i].name, per_region[i] >> 20);
++  }
++
++  std::vector<uint64_t> hash(pages.size());
++  std::vector<uint16_t> changes(pages.size(), 0);
++  // Read in chunks of contiguous pages with ReadProcessMemory: if the game
++  // frees memory while we read, the call just fails instead of crashing.
++  constexpr size_t kChunkPages = 256;  // 1 MB
++  std::vector<uint8_t> buf(kChunkPages * kPage);
++  HANDLE self = GetCurrentProcess();
++  auto hash_all = [&](bool compare) -> size_t {
++    size_t changed = 0;
++    size_t i = 0;
++    while (i < pages.size()) {
++      size_t n = 1;
++      while (i + n < pages.size() && n < kChunkPages &&
++             pages[i + n].host == pages[i].host + n * kPage) ++n;
++      SIZE_T got = 0;
++      const bool ok = ReadProcessMemory(self, pages[i].host, buf.data(), n * kPage, &got) && got == n * kPage;
++      for (size_t k = 0; k < n; ++k) {
++        uint64_t h = 0;
++        if (ok) {
++          h = HashPage(buf.data() + k * kPage);
++        } else if (ReadProcessMemory(self, pages[i + k].host, buf.data(), kPage, &got) && got == kPage) {
++          h = HashPage(buf.data());
++        }
++        if (compare && h != hash[i + k]) {
++          ++changed;
++          if (changes[i + k] < 0xFFFF) ++changes[i + k];
++        }
++        hash[i + k] = h;
++      }
++      i += n;
++    }
++    return changed;
++  };
++
++  hash_all(false);
++  int passes = 0;
++  double total_ms = 0, min_ms = 1e9;
++  size_t total_changed = 0, min_changed = SIZE_MAX, max_changed = 0;
++  auto t_end = std::chrono::steady_clock::now() + std::chrono::seconds(kProbeSeconds);
++  while (std::chrono::steady_clock::now() < t_end) {
++    auto t0 = std::chrono::steady_clock::now();
++    size_t c = hash_all(true);
++    double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
++    ++passes;
++    total_ms += ms;
++    min_ms = std::min(min_ms, ms);
++    total_changed += c;
++    min_changed = std::min(min_changed, c);
++    max_changed = std::max(max_changed, c);
++  }
++  if (!passes) return;
++
++  const double avg_ms = total_ms / passes;
++  const double avg_mb = double(total_changed) / passes * kPage / (1 << 20);
++  REXKRNL_INFO("[rbprobe] passes={} avg_pass={:.1f} ms (min {:.1f}) -> one pass ~ {:.1f} frames",
++               passes, avg_ms, min_ms, avg_ms / 16.667);
++  REXKRNL_INFO("[rbprobe] changed per pass: avg {:.2f} MB, min {:.2f} MB, max {:.2f} MB",
++               avg_mb, double(min_changed) * kPage / (1 << 20), double(max_changed) * kPage / (1 << 20));
++
++  // Working set and "hot" pages (changed in >= 50% / >= 90% of passes).
++  size_t ever = 0, hot50 = 0, hot90 = 0;
++  uint64_t ever_r[kRegions] = {}, hot_r[kRegions] = {};
++  for (size_t i = 0; i < pages.size(); ++i) {
++    if (changes[i]) { ++ever; ever_r[pages[i].region] += kPage; }
++    if (changes[i] * 2 >= passes) { ++hot50; hot_r[pages[i].region] += kPage; }
++    if (changes[i] * 10 >= passes * 9) ++hot90;
++  }
++  REXKRNL_INFO("[rbprobe] changed at least once: {:.1f} MB | hot(>=50%): {:.1f} MB | hot(>=90%): {:.1f} MB",
++               double(ever) * kPage / (1 << 20), double(hot50) * kPage / (1 << 20),
++               double(hot90) * kPage / (1 << 20));
++  for (int i = 0; i < kRegions; ++i) {
++    REXKRNL_INFO("[rbprobe]   {} : changed {:.1f} MB, hot {:.1f} MB", regions[i].name,
++                 double(ever_r[i]) / (1 << 20), double(hot_r[i]) / (1 << 20));
++  }
++
++  // Contiguous ranges of pages that changed at least once, biggest first.
++  struct Run { uint64_t guest; uint64_t bytes; uint32_t max_changes; uint16_t region; };
++  std::vector<Run> runs;
++  for (size_t i = 0; i < pages.size();) {
++    if (!changes[i]) { ++i; continue; }
++    Run r{pages[i].guest, 0, 0, pages[i].region};
++    size_t j = i;
++    while (j < pages.size() && changes[j] && pages[j].region == r.region &&
++           pages[j].guest == r.guest + r.bytes) {
++      r.bytes += kPage;
++      r.max_changes = std::max<uint32_t>(r.max_changes, changes[j]);
++      ++j;
++    }
++    runs.push_back(r);
++    i = j;
++  }
++  std::sort(runs.begin(), runs.end(), [](const Run& a, const Run& b) { return a.bytes > b.bytes; });
++  REXKRNL_INFO("[rbprobe] {} changed ranges; biggest 30:", runs.size());
++  for (size_t i = 0; i < runs.size() && i < 30; ++i) {
++    REXKRNL_INFO("[rbprobe]   {} {:08X}..{:08X}  {:7.1f} KB  changed in {}/{} passes",
++                 regions[runs[i].region].name, runs[i].guest, runs[i].guest + runs[i].bytes,
++                 double(runs[i].bytes) / 1024, runs[i].max_changes, passes);
++  }
++  REXKRNL_INFO("[rbprobe] done.");
++}
++
++void WatchThread() {
++  bool was_down = false;
++  for (;;) {
++    std::this_thread::sleep_for(std::chrono::milliseconds(100));
++    const bool down = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
++    if (down && !was_down && !g_running.exchange(true)) {
++      REXKRNL_INFO("[rbprobe] F9: measuring guest memory for {} s, keep fighting...", kProbeSeconds);
++      RunProbe();
++      g_running = false;
++    }
++    was_down = down;
++  }
++}
++
++}  // namespace
++
++void Start() {
++  if (g_started.exchange(true)) return;
++  // Developer tool: only with SCIV_DEV=1.
++  if (const char* e = std::getenv("SCIV_DEV"); !e || e[0] != '1') return;
++  std::thread(WatchThread).detach();
++  REXKRNL_INFO("[rbprobe] ready: press F9 during a fight to measure memory for rollback");
++}
++
++#else
++void Start() {}
++#endif
++
++}  // namespace sciv::rbprobe
+diff --git a/src/kernel/xam/sciv_rbprobe.h b/src/kernel/xam/sciv_rbprobe.h
+new file mode 100644
+index 0000000..876793c
+--- /dev/null
++++ b/src/kernel/xam/sciv_rbprobe.h
+@@ -0,0 +1,7 @@
++// SCIV Online - rollback feasibility probe (stage 1). See sciv_rbprobe.cpp.
++#pragma once
++
++namespace sciv::rbprobe {
++// Starts the F9 watcher thread (once). Safe to call many times.
++void Start();
++}  // namespace sciv::rbprobe
 diff --git a/src/kernel/xam/xam_net.cpp b/src/kernel/xam/xam_net.cpp
 index 12cec94..d03e0a8 100644
 --- a/src/kernel/xam/xam_net.cpp

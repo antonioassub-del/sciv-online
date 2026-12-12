@@ -22,8 +22,11 @@ online part, plus fixes.
 - **SCIV Online** launcher: play, online name and server, players online, open
   matches, and updates from GitHub.
 - Solo testing: two games on the same PC (`online_instance = 1` on the second).
+- **Tower of Lost Souls co-op**: two controllers share your team. Press RB to switch and the
+  fighter that comes in goes to the other player. Online through Parsec (your friend's pad
+  shows up as controller 2). In the launcher: **Tower Co-op → PLAY TOWER CO-OP**.
 
-In development: **rollback netcode**, **Tower of Lost Souls co-op**, sharing
+In development: **rollback netcode**, Tower co-op over our own netcode (no streaming), sharing
 created characters, automatic port opening (UPnP), match details in the search
 list (host name, mode).
 
