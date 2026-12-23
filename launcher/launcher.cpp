@@ -120,11 +120,18 @@ struct SessionRow {
   std::string host, address;
   int filled = 0, slots = 0;
 };
+struct CoopRoom {
+  int id = 0;
+  std::string title, host, guest, floor, note, fighters;
+  bool full = false;
+};
+
 struct ServerStatus {
   bool ok = false;
   int ms = 0;
   std::vector<Player> players;
   std::vector<SessionRow> sessions;
+  std::vector<CoopRoom> rooms;
   Clock::time_point when{};
 };
 
@@ -231,6 +238,28 @@ void PollLoop() {
         }
       }
     }
+    // Open Tower co-op rooms (older servers answer 404: no rooms then).
+    if (st.ok) {
+      plat::HttpResult c = plat::HttpGet("http://" + server + "/coop", 2500);
+      json j = c.status == 200 ? json::parse(c.body, nullptr, false) : json();
+      if (j.is_object() && j.contains("rooms") && j["rooms"].is_array()) {
+        for (auto& o : j["rooms"]) {
+          if (!o.is_object()) continue;
+          CoopRoom room;
+          room.id = o.value("id", 0);
+          room.title = o.value("title", std::string());
+          room.host = o.value("host", std::string("?"));
+          room.guest = o.value("guest", std::string());
+          room.floor = o.value("floor", std::string());
+          room.note = o.value("note", std::string());
+          room.full = o.value("full", false);
+          if (o.contains("fighters") && o["fighters"].is_array())
+            for (auto& f : o["fighters"])
+              if (f.is_string()) room.fighters += (room.fighters.empty() ? "" : "  +  ") + f.get<std::string>();
+          st.rooms.push_back(room);
+        }
+      }
+    }
     {
       std::lock_guard<std::mutex> lock(g->status_mutex);
       g->status = st;
@@ -255,14 +284,17 @@ void StopLocalServer() {
 
 bool GameRunning() { return g->game && g->game->Running(); }
 
-void PlayGame(bool coop = false) {
+void PlayGame(bool coop = false, bool lobby = false, int join_room = 0) {
   if (GameRunning()) return;
   if (g->settings_dirty) SaveSettings();
   if (g->host_server && !coop) StartLocalServer();
   // The game reads SCIV_COOP at start: Tower co-op already on.
   plat::SetEnv("SCIV_COOP", coop ? "1" : "");
+  // Online Tower co-op: open the lobby, or go straight into a room.
+  plat::SetEnv("SCIV_COOP_LOBBY", lobby ? "1" : "");
+  plat::SetEnv("SCIV_COOP_JOIN", join_room ? std::to_string(join_room) : "");
   g->game = plat::Start("\"" + Join(g->game_dir, kGameExe) + "\"", g->game_dir, false, false);
-  plat::SetEnv("SCIV_COOP", "");
+  for (const char* v : {"SCIV_COOP", "SCIV_COOP_LOBBY", "SCIV_COOP_JOIN"}) plat::SetEnv(v, "");
 }
 
 // ---------------------------------------------------------------- update
@@ -602,7 +634,41 @@ void TabCoop() {
                      "(RB), the fighter that comes in belongs to the other player.");
   ImGui::Spacing();
 
-  // Controllers (checked once per second).
+  const bool running = GameRunning();
+  const float w = ImGui::GetContentRegionAvail().x;
+
+  SectionTitle("Online");
+  ServerStatus st = StatusCopy();
+  StatusDot(st.ok);
+  if (st.ok) ImGui::Text("Server online, %d open tower(s)", (int)st.rooms.size());
+  else ImGui::Text("Server offline: check the address in the Online tab");
+  for (auto& r : st.rooms) {
+    ImGui::PushID(r.id);
+    const float bw = 110;
+    ImGui::Separator();
+    ImGui::BeginGroup();
+    ImGui::TextUnformatted(r.title.c_str());
+    if (!r.fighters.empty()) ImGui::TextUnformatted(r.fighters.c_str());
+    std::string sub = "Host: " + r.host;
+    if (!r.floor.empty()) sub += "   Floor: " + r.floor;
+    if (r.full) sub += "   Partner: " + r.guest;
+    ImGui::TextColored(kGrey, "%s", sub.c_str());
+    if (!r.note.empty()) ImGui::TextColored(kGrey, "%s", r.note.c_str());
+    ImGui::EndGroup();
+    ImGui::SameLine(ImGui::GetContentRegionMax().x - bw);
+    ImGui::BeginDisabled(running || r.full);
+    if (ImGui::Button(r.full ? "Full" : "Join", ImVec2(bw, 0))) PlayGame(false, false, r.id);
+    ImGui::EndDisabled();
+    ImGui::PopID();
+  }
+  ImGui::Spacing();
+  if (BigButton(running ? "GAME RUNNING" : "PLAY AND OPEN THE LOBBY", ImVec2(w, 64), !running)) PlayGame(false, true);
+  ImGui::BulletText("F2 (or L3 + R3) opens the lobby at any time in the game, F1 writes in the chat.");
+  ImGui::BulletText("The host opens a room and enters the Tower. The partner sees the host's game and plays in it.");
+  ImGui::BulletText("The host's upload matters: 8 Mbit/s or more is best. Quality adjusts by itself.");
+  ImGui::Spacing();
+
+  SectionTitle("Two controllers on this PC");
   static double last_check = -10;
   static bool pad[2] = {};
   if (ImGui::GetTime() - last_check > 1.0) {
@@ -610,45 +676,22 @@ void TabCoop() {
     pad[0] = plat::ControllerConnected(0);
     pad[1] = plat::ControllerConnected(1);
   }
-  SectionTitle("Controllers");
   for (int i = 0; i < 2; ++i) {
     StatusDot(pad[i]);
     ImGui::Text("Controller %d: %s", i + 1, pad[i] ? "connected" : "not found");
   }
-  if (!pad[1]) {
-    ImGui::TextColored(kGrey, "Plug in a second controller, or have your friend connect with Parsec (below).");
-  }
-  ImGui::Spacing();
-
-  float w = ImGui::GetContentRegionAvail().x;
-  bool running = GameRunning();
-  if (BigButton(running ? "GAME RUNNING" : "PLAY TOWER CO-OP", ImVec2(w, 80), !running)) PlayGame(true);
+  ImGui::BeginDisabled(running);
+  if (ImGui::Button("Play local co-op", ImVec2(220, 40))) PlayGame(true);
+  ImGui::EndDisabled();
   ImGui::Spacing();
 
   SectionTitle("How to play");
   ImGui::BulletText("Go to Tower of Lost Souls and pick a team of 2 or 3 fighters.");
-  ImGui::BulletText("Controller 1 starts with the first fighter.");
-  ImGui::BulletText("Press RB to switch: the next fighter goes to the other controller (it vibrates).");
-  ImGui::BulletText("START pauses from either controller.");
-  #if defined(_WIN32)
-  ImGui::BulletText("F10 turns co-op off/on during the game. F11 swaps controllers if they get out of step.");
-#endif
+  ImGui::BulletText("Player 1 (the host) starts with the first fighter.");
+  ImGui::BulletText("The 1st fighter is player 1's, the 2nd is the partner's. RB switches, and the turn follows the fighter.");
+  ImGui::BulletText("RB does nothing? The number by the blue gauge (bottom left) is how many switches are left: let it refill.");
+  ImGui::BulletText("F11 swaps the control by hand if it ever gets out of step.");
   ImGui::TextColored(kGrey, "Keep the switch button on RB (the game's default) in the game options.");
-  ImGui::Spacing();
-
-  SectionTitle("Play with a friend online");
-#if defined(_WIN32)
-  ImGui::TextWrapped("Use Parsec (free): it streams your screen to your friend and their controller "
-                     "shows up on your PC as controller 2.");
-  ImGui::BulletText("You and your friend install Parsec and create accounts.");
-  ImGui::BulletText("Add each other as friends, then your friend connects to your PC.");
-  ImGui::BulletText("In Parsec, allow your friend to use a gamepad. Then press PLAY TOWER CO-OP.");
-  if (ImGui::Button("Get Parsec")) plat::OpenUrl("https://parsec.app/downloads");
-#else
-  ImGui::TextWrapped("On Linux / Steam Deck, co-op works with two controllers on this device. "
-                     "Online co-op through screen streaming needs the host to be on Windows (Parsec).");
-  ImGui::TextColored(kGrey, "Co-op over our own netcode (no streaming) is in development.");
-#endif
 }
 
 void TabComingSoon(const char* title, const char* text) {

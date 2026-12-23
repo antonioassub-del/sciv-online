@@ -22,11 +22,17 @@ online part, plus fixes.
 - **SCIV Online** launcher: play, online name and server, players online, open
   matches, and updates from GitHub.
 - Solo testing: two games on the same PC (`online_instance = 1` on the second).
-- **Tower of Lost Souls co-op**: two controllers share your team. Press RB to switch and the
-  fighter that comes in goes to the other player. Online through Parsec (your friend's pad
-  shows up as controller 2). In the launcher: **Tower Co-op → PLAY TOWER CO-OP**.
+- **Tower of Lost Souls co-op, online**: press **F2** in the game (or L3 + R3) for the lobby.
+  Open a room with the fighters in your team, or join somebody else's. The partner sees and
+  hears the host's game and plays in it with their own controller; RB switches fighters and
+  passes the control. Chat over the game with **F1** in every mode; the F2 window has
+  options to hide or move it. Players never see each other's IP.
+  The turn follows the fighter that is really on screen, so a refused switch or a knocked
+  out fighter never leaves you out of step. The number by the blue gauge (bottom left) is how
+  many switches the game still allows: at 0, wait for it to refill.
+- **Tower co-op on one PC** with two controllers.
 
-In development: **rollback netcode**, Tower co-op over our own netcode (no streaming), sharing
+In development: **rollback netcode**, sharing
 created characters, automatic port opening (UPnP), match details in the search
 list (host name, mode).
 
@@ -93,8 +99,8 @@ as the Windows installer. Result: `SCIV-Online.sh` (launcher),
 **Steam Deck:** see [STEAM-DECK.md](STEAM-DECK.md) (build inside distrobox,
 then add the launcher to Steam as a Non-Steam game).
 
-On Linux, Tower Co-op is started from the launcher's Tower Co-op tab
-(the F10/F11 keys are Windows-only for now).
+The F10 key (local co-op on/off during the game) is Windows-only for now: on Linux
+start local co-op from the launcher's Tower Co-op tab.
 
 ## Playing online
 
@@ -140,6 +146,9 @@ address, and can join the first one's match.
 - **ReXGlue**: Xbox 360 static recompiler.
 - **Xenia** and **Xenia Canary Netplay** (AdrianCassar): basis for the
   XNet/session logic; **Xenia-WebServices**: server API format.
+
+The co-op picture uses [minih264](https://github.com/lieff/minih264) (CC0) and
+[h264bsd](https://github.com/oneam/h264bsd) (Apache 2.0).
 
 ## Legal
 

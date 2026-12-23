@@ -50,6 +50,7 @@ typedef SOCKET sock_t;
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <netinet/tcp.h>
 #include <unistd.h>
 typedef int sock_t;
 #define INVALID_SOCKET (-1)
@@ -203,6 +204,13 @@ static std::vector<std::string> SplitPath(const std::string& path) {
   return parts;
 }
 
+#if defined(MSG_NOSIGNAL)
+static constexpr int kSendFlags = MSG_NOSIGNAL;
+#else
+static constexpr int kSendFlags = 0;
+#endif
+#include "coop_hub.h"
+
 static Response Handle(const std::string& method, const std::string& path,
                        const std::string& body, const std::string& client_ip) {
   std::lock_guard<std::mutex> lock(g_mutex);
@@ -250,6 +258,11 @@ static Response Handle(const std::string& method, const std::string& path,
     return JsonResp(200, json{{"server", "SCIV Online"},
                               {"players", players},
                               {"sessions", sessions}});
+  }
+
+  // GET /coop  (launcher: open Tower co-op rooms)
+  if (parts.size() == 1 && parts[0] == "coop" && method == "GET") {
+    return {200, json{{"rooms", coop::Rooms()}}.dump(-1, ' ', false, json::error_handler_t::replace)};
   }
 
   // GET /whoami
@@ -426,6 +439,11 @@ static void ServeClient(sock_t c, std::string client_ip) {
     int n = recv(c, buf, sizeof(buf), 0);
     if (n <= 0) break;
     data.append(buf, n);
+    // Tower co-op: a persistent connection from the game, not HTTP.
+    if (data.rfind(coop::kMagic, 0) == 0) {
+      coop::Serve(c, std::move(data));
+      return;
+    }
     if (header_end == std::string::npos) {
       header_end = data.find("\r\n\r\n");
       if (header_end != std::string::npos) {
