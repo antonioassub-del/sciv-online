@@ -76,6 +76,26 @@ Afterwards the game folder contains:
 The installer checks your `default.xex` version before building and refuses
 other versions (the recomp only works with title update 2).
 
+## Linux and Steam Deck
+
+SCIV Online also builds natively on Linux (x86-64). Run:
+
+```bash
+curl -LO https://raw.githubusercontent.com/antonioassub-del/sciv-online/main/sciv-online-setup.sh
+bash sciv-online-setup.sh
+```
+
+It installs the build tools it needs (Clang 20+, CMake, Ninja, GTK3, SDL2)
+with your distro's package manager (apt, pacman or dnf), then does the same
+as the Windows installer. Result: `SCIV-Online.sh` (launcher),
+`play-online.sh` and `start-server.sh` in your game folder, plus a menu entry.
+
+**Steam Deck:** see [STEAM-DECK.md](STEAM-DECK.md) (build inside distrobox,
+then add the launcher to Steam as a Non-Steam game).
+
+On Linux, Tower Co-op is started from the launcher's Tower Co-op tab
+(the F10/F11 keys are Windows-only for now).
+
 ## Playing online
 
 1. One person hosts the server: tick **Host the matchmaking server on this PC**

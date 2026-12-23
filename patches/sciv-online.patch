@@ -102,10 +102,10 @@ index 0aafb99..4d943a0 100644
 +  p[88] = new_muscularity;
 +}
 diff --git a/src/input/input_system.cpp b/src/input/input_system.cpp
-index 6fd787b..5c1808a 100644
+index 6fd787b..737997a 100644
 --- a/src/input/input_system.cpp
 +++ b/src/input/input_system.cpp
-@@ -23,12 +23,332 @@
+@@ -23,12 +23,331 @@
  #include <rex/input/xinput/xinput_input_driver.h>
  #include <rex/logging.h>
  
@@ -370,17 +370,16 @@ index 6fd787b..5c1808a 100644
 +#endif
 +
 +void StartWatch() {
++  if (g_watch_started.exchange(true)) return;
 +#if defined(_WIN32)
-+  if (!g_watch_started.exchange(true)) {
-+    std::thread(Watch).detach();
-+    REXLOG_INFO("[coop] ready: F10 = Tower co-op on/off, F11 = swap controllers by hand");
-+    // Started from the launcher's "PLAY TOWER CO-OP" button.
-+    if (const char* e = std::getenv("SCIV_COOP"); e && e[0] == '1') {
-+      g_enabled = true;
-+      REXLOG_INFO("[coop] Tower co-op ON (started from the launcher)");
-+    }
-+  }
++  std::thread(Watch).detach();
++  REXLOG_INFO("[coop] ready: F10 = Tower co-op on/off, F11 = swap controllers by hand");
 +#endif
++  // Started from the launcher's "PLAY TOWER CO-OP" button (all platforms).
++  if (const char* e = std::getenv("SCIV_COOP"); e && e[0] == '1') {
++    g_enabled = true;
++    REXLOG_INFO("[coop] Tower co-op ON (started from the launcher)");
++  }
 +}
 +
 +// Returns the routed state for the game's player 1 (user_index 0).
@@ -438,7 +437,7 @@ index 6fd787b..5c1808a 100644
  InputSystem::InputSystem(rex::ui::Window* window) : window_(window) {}
  
  InputSystem::~InputSystem() = default;
-@@ -77,6 +397,12 @@ X_RESULT InputSystem::GetCapabilities(uint32_t user_index, uint32_t flags,
+@@ -77,6 +396,12 @@ X_RESULT InputSystem::GetCapabilities(uint32_t user_index, uint32_t flags,
  
  X_RESULT InputSystem::GetState(uint32_t user_index, X_INPUT_STATE* out_state) {
    SCOPE_profile_cpu_f("hid");
@@ -451,7 +450,7 @@ index 6fd787b..5c1808a 100644
  
    bool any_connected = false;
    bool first_result = true;
-@@ -129,6 +455,8 @@ X_RESULT InputSystem::GetState(uint32_t user_index, X_INPUT_STATE* out_state) {
+@@ -129,6 +454,8 @@ X_RESULT InputSystem::GetState(uint32_t user_index, X_INPUT_STATE* out_state) {
  
  X_RESULT InputSystem::SetState(uint32_t user_index, X_INPUT_VIBRATION* vibration) {
    SCOPE_profile_cpu_f("hid");
@@ -528,10 +527,10 @@ index ea25e12..221ce6f 100644
        // Doesn't seem to set anything in the given buffer, probably only takes
 diff --git a/src/kernel/xam/sciv_online.cpp b/src/kernel/xam/sciv_online.cpp
 new file mode 100644
-index 0000000..e8f32c9
+index 0000000..be9015b
 --- /dev/null
 +++ b/src/kernel/xam/sciv_online.cpp
-@@ -0,0 +1,1177 @@
+@@ -0,0 +1,1244 @@
 +/**
 + * SCIV Online - matchmaking do Soulcalibur IV no runtime do ReXGlue.
 + *
@@ -559,6 +558,8 @@ index 0000000..e8f32c9
 +#include <array>
 +#include <atomic>
 +#include <chrono>
++#include <cstdio>
++#include <cstdlib>
 +#include <cstring>
 +#include <map>
 +#include <mutex>
@@ -589,10 +590,15 @@ index 0000000..e8f32c9
 +#pragma comment(lib, "advapi32.lib")
 +#else
 +#include <arpa/inet.h>
++#include <ifaddrs.h>
++#include <net/if.h>
++#include <netdb.h>
 +#include <netinet/in.h>
++#include <pwd.h>
 +#include <sys/socket.h>
 +#include <sys/time.h>
 +#include <unistd.h>
++#include <fstream>
 +#endif
 +
 +REXCVAR_DEFINE_STRING(online_server, "127.0.0.1:36000", "Online",
@@ -963,7 +969,19 @@ index 0000000..e8f32c9
 +  return "Jogador";
 +}
 +#else
-+// Versao POSIX (usada nos testes fora do Windows).
++// Linux / Steam Deck (and the tests).
++static bool ResolveIPv4(const std::string& host, in_addr* out) {
++  if (inet_pton(AF_INET, host.c_str(), out) == 1) return true;
++  addrinfo hints{};
++  hints.ai_family = AF_INET;
++  hints.ai_socktype = SOCK_STREAM;
++  addrinfo* res = nullptr;
++  if (getaddrinfo(host.c_str(), nullptr, &hints, &res) != 0 || !res) return false;
++  *out = reinterpret_cast<sockaddr_in*>(res->ai_addr)->sin_addr;
++  freeaddrinfo(res);
++  return true;
++}
++
 +static HttpResult Http(const char* method, const std::string& path, const std::string& body = {}) {
 +  HttpResult result;
 +  std::string server = REXCVAR_GET(online_server);
@@ -974,15 +992,15 @@ index 0000000..e8f32c9
 +    host = server.substr(0, colon);
 +    port = std::atoi(server.c_str() + colon + 1);
 +  }
++  sockaddr_in addr{};
++  addr.sin_family = AF_INET;
++  addr.sin_port = htons(static_cast<uint16_t>(port));
++  if (!ResolveIPv4(host, &addr.sin_addr)) return result;
 +  int fd = socket(AF_INET, SOCK_STREAM, 0);
 +  if (fd < 0) return result;
 +  timeval tv{3, 0};
 +  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 +  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-+  sockaddr_in addr{};
-+  addr.sin_family = AF_INET;
-+  addr.sin_port = htons(static_cast<uint16_t>(port));
-+  inet_pton(AF_INET, host.c_str(), &addr.sin_addr);
 +  if (connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
 +    close(fd);
 +    return result;
@@ -990,7 +1008,7 @@ index 0000000..e8f32c9
 +  std::string req = std::string(method) + " " + path + " HTTP/1.1\r\nHost: " + host +
 +                    "\r\nContent-Type: application/json\r\nContent-Length: " +
 +                    std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
-+  send(fd, req.data(), req.size(), 0);
++  send(fd, req.data(), req.size(), MSG_NOSIGNAL);
 +  std::string resp;
 +  char buf[4096];
 +  ssize_t n;
@@ -1002,8 +1020,56 @@ index 0000000..e8f32c9
 +  if (he != std::string::npos) result.body = resp.substr(he + 4);
 +  return result;
 +}
-+static void DetectLocalNetwork(Identity&) {}
-+static std::string WindowsUserName() { return "Jogador"; }
++
++// Interface that carries the default route (from /proc/net/route), else the
++// first non-loopback IPv4 interface that is up.
++static std::string DefaultRouteInterface() {
++  std::ifstream f("/proc/net/route");
++  std::string line;
++  std::getline(f, line);  // header
++  while (std::getline(f, line)) {
++    char ifname[64] = {};
++    unsigned long dest = 1, flags = 0;
++    if (std::sscanf(line.c_str(), "%63s %lx %*x %lx", ifname, &dest, &flags) == 3 && dest == 0 && (flags & 1))
++      return ifname;
++  }
++  return {};
++}
++
++static bool ReadMac(const std::string& ifname, uint8_t mac[6]) {
++  std::ifstream f("/sys/class/net/" + ifname + "/address");
++  std::string s;
++  if (!(f >> s)) return false;
++  unsigned v[6];
++  if (std::sscanf(s.c_str(), "%x:%x:%x:%x:%x:%x", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) != 6) return false;
++  bool any = false;
++  for (int i = 0; i < 6; ++i) { mac[i] = uint8_t(v[i]); any |= mac[i] != 0; }
++  return any;
++}
++
++static void DetectLocalNetwork(Identity& id) {
++  const std::string route_if = DefaultRouteInterface();
++  ifaddrs* list = nullptr;
++  if (getifaddrs(&list) != 0) return;
++  ifaddrs* best = nullptr;
++  for (ifaddrs* a = list; a; a = a->ifa_next) {
++    if (!a->ifa_addr || a->ifa_addr->sa_family != AF_INET) continue;
++    if ((a->ifa_flags & IFF_LOOPBACK) || !(a->ifa_flags & IFF_UP)) continue;
++    if (!route_if.empty() && route_if == a->ifa_name) { best = a; break; }
++    if (!best) best = a;
++  }
++  if (best) {
++    std::memcpy(&id.local_ip, &reinterpret_cast<sockaddr_in*>(best->ifa_addr)->sin_addr, 4);
++    ReadMac(best->ifa_name, id.mac);
++  }
++  freeifaddrs(list);
++}
++
++static std::string WindowsUserName() {
++  if (const char* u = std::getenv("USER"); u && *u) return u;
++  if (passwd* pw = getpwuid(getuid()); pw && pw->pw_name) return pw->pw_name;
++  return "Player";
++}
 +#endif
 +
 +static std::string TitleId() { return REXCVAR_GET(online_title_id); }

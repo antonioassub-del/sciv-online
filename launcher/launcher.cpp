@@ -37,6 +37,19 @@ const ImVec4 kGreen(0.35f, 0.80f, 0.40f, 1.0f);
 const ImVec4 kGrey(0.60f, 0.60f, 0.62f, 1.0f);
 const ImVec4 kWarn(0.95f, 0.65f, 0.25f, 1.0f);
 
+// ---------------------------------------------------------------- platform names
+#if defined(_WIN32)
+constexpr const char* kGameExe = "sciv.exe";
+constexpr const char* kServerExe = "sciv-server.exe";
+constexpr const char* kInstaller = "INSTALL-SCIV-ONLINE.bat";
+constexpr char kSep = '\\';
+#else
+constexpr const char* kGameExe = "sciv";
+constexpr const char* kServerExe = "sciv-server";
+constexpr const char* kInstaller = "install-sciv-online.sh";
+constexpr char kSep = '/';
+#endif
+
 std::string Trim(std::string s) {
   const char* ws = " \t\r\n\"";
   s.erase(0, s.find_first_not_of(ws));
@@ -47,7 +60,7 @@ std::string Trim(std::string s) {
 std::string Join(const std::string& a, const std::string& b) {
   if (a.empty()) return b;
   char last = a.back();
-  return (last == '\\' || last == '/') ? a + b : a + "\\" + b;
+  return (last == '\\' || last == '/') ? a + b : a + kSep + b;
 }
 
 // ---------------------------------------------------------------- sciv.toml
@@ -157,7 +170,7 @@ void LoadSettings() {
   std::snprintf(g->gamertag, sizeof(g->gamertag), "%s", tag.c_str());
   g->installed_version = Trim(plat::ReadFile(Join(g->work_dir, "installed-version.txt")));
   g->repo_url = Trim(plat::ReadFile(Join(g->work_dir, "repo-url.txt")));
-  g->game_installed = plat::FileExists(Join(g->game_dir, "sciv.exe"));
+  g->game_installed = plat::FileExists(Join(g->game_dir, kGameExe));
 }
 
 void SaveSettings() {
@@ -230,7 +243,7 @@ bool LocalServerRunning() { return g->server_proc && g->server_proc->Running(); 
 
 void StartLocalServer() {
   if (LocalServerRunning()) return;
-  std::string exe = Join(g->game_dir, "sciv-server.exe");
+  std::string exe = Join(g->game_dir, kServerExe);
   if (!plat::FileExists(exe)) return;
   g->server_proc = plat::Start("\"" + exe + "\" 36000", g->game_dir, true, false);
 }
@@ -248,7 +261,7 @@ void PlayGame(bool coop = false) {
   if (g->host_server && !coop) StartLocalServer();
   // The game reads SCIV_COOP at start: Tower co-op already on.
   plat::SetEnv("SCIV_COOP", coop ? "1" : "");
-  g->game = plat::Start("\"" + Join(g->game_dir, "sciv.exe") + "\"", g->game_dir, false, false);
+  g->game = plat::Start("\"" + Join(g->game_dir, kGameExe) + "\"", g->game_dir, false, false);
   plat::SetEnv("SCIV_COOP", "");
 }
 
@@ -264,7 +277,7 @@ void CheckUpdate() {
   g->checking = true;
   std::string slug = RepoSlug();
   if (slug.empty()) {
-    g->check_msg = "Repository not configured (_sciv_online\\repo-url.txt).";
+    g->check_msg = "Repository not configured (_sciv_online/repo-url.txt).";
     g->checking = false;
     return;
   }
@@ -296,16 +309,25 @@ void UpdateThread() {
     g->upd_running = false;
     return;
   }
+#if defined(_WIN32)
   plat::RunAndWait("cmd /c rmdir /s /q \"" + dir + "\"", g->work_dir);
+  const std::string extract = "tar -xf \"" + zip + "\" -C \"" + dir + "\"";
+#else
+  plat::RunAndWait("rm -rf \"" + dir + "\"", g->work_dir);
+  // GNU tar cannot read .zip: use bsdtar, unzip or python, whichever exists.
+  const std::string extract = "bsdtar -xf \"" + zip + "\" -C \"" + dir + "\" 2>/dev/null || unzip -q -o \"" +
+                              zip + "\" -d \"" + dir + "\" 2>/dev/null || python3 -m zipfile -e \"" + zip +
+                              "\" \"" + dir + "\"";
+#endif
   plat::MakeDir(dir);
-  if (plat::RunAndWait("tar -xf \"" + zip + "\" -C \"" + dir + "\"", g->work_dir) != 0) {
+  if (plat::RunAndWait(extract, g->work_dir) != 0) {
     UpdLog("ERROR: could not extract the update.");
     g->upd_result = 2;
     g->upd_running = false;
     return;
   }
   std::string repo = plat::FirstSubdir(dir);
-  std::string bat = Join(Join(repo, "installer"), "INSTALL-SCIV-ONLINE.bat");
+  std::string bat = Join(Join(repo, "installer"), kInstaller);
   if (repo.empty() || !plat::FileExists(bat)) {
     UpdLog("ERROR: the downloaded package has no installer.");
     g->upd_result = 3;
@@ -318,7 +340,11 @@ void UpdateThread() {
   plat::SetEnv("SCIV_SERVER", Trim(g->server));
   plat::SetEnv("SCIV_GAMERTAG", Trim(g->gamertag));
   plat::SetEnv("SCIV_NOPAUSE", "1");
+  #if defined(_WIN32)
   auto proc = plat::Start("cmd /c \"\"" + bat + "\"\"", repo, true, true);
+#else
+  auto proc = plat::Start("bash \"" + bat + "\"", repo, true, true);
+#endif
   if (!proc) {
     UpdLog("ERROR: could not run the installer.");
     g->upd_result = 4;
@@ -332,7 +358,7 @@ void UpdateThread() {
   }
   int code = proc->ExitCode();
   g->installed_version = Trim(plat::ReadFile(Join(g->work_dir, "installed-version.txt")));
-  g->game_installed = plat::FileExists(Join(g->game_dir, "sciv.exe"));
+  g->game_installed = plat::FileExists(Join(g->game_dir, kGameExe));
   UpdLog(code == 0 ? "Updated! Close and reopen the launcher."
                    : "FAILED (code " + std::to_string(code) + "). See _sciv_online\\install.log");
   g->upd_result = code == 0 ? 0 : 5;
@@ -393,7 +419,7 @@ void TabPlay() {
   ImGui::Spacing();
   if (!g->game_installed) {
     ImGui::TextColored(kWarn, "The game is not installed in this folder yet.");
-    ImGui::TextWrapped("Run the installer (installer\\INSTALL-SCIV-ONLINE.bat) and pick this folder: %s",
+    ImGui::TextWrapped("Run the installer (installer/%s) and pick this folder: %s", kInstaller,
                        g->game_dir.c_str());
     return;
   }
@@ -417,8 +443,8 @@ void TabPlay() {
   ImGui::SameLine();
   if (LocalServerRunning()) {
     ImGui::TextColored(kGreen, "(server running)");
-  } else if (g->host_server && !plat::FileExists(Join(g->game_dir, "sciv-server.exe"))) {
-    ImGui::TextColored(kWarn, "(sciv-server.exe not found in this folder)");
+  } else if (g->host_server && !plat::FileExists(Join(g->game_dir, kServerExe))) {
+    ImGui::TextColored(kWarn, "(%s not found in this folder)", kServerExe);
   } else if (g->host_server) {
     ImGui::TextColored(kWarn, "(did not start - is port 36000 already in use?)");
   } else {
@@ -604,17 +630,25 @@ void TabCoop() {
   ImGui::BulletText("Controller 1 starts with the first fighter.");
   ImGui::BulletText("Press RB to switch: the next fighter goes to the other controller (it vibrates).");
   ImGui::BulletText("START pauses from either controller.");
+  #if defined(_WIN32)
   ImGui::BulletText("F10 turns co-op off/on during the game. F11 swaps controllers if they get out of step.");
+#endif
   ImGui::TextColored(kGrey, "Keep the switch button on RB (the game's default) in the game options.");
   ImGui::Spacing();
 
   SectionTitle("Play with a friend online");
+#if defined(_WIN32)
   ImGui::TextWrapped("Use Parsec (free): it streams your screen to your friend and their controller "
                      "shows up on your PC as controller 2.");
   ImGui::BulletText("You and your friend install Parsec and create accounts.");
   ImGui::BulletText("Add each other as friends, then your friend connects to your PC.");
   ImGui::BulletText("In Parsec, allow your friend to use a gamepad. Then press PLAY TOWER CO-OP.");
   if (ImGui::Button("Get Parsec")) plat::OpenUrl("https://parsec.app/downloads");
+#else
+  ImGui::TextWrapped("On Linux / Steam Deck, co-op works with two controllers on this device. "
+                     "Online co-op through screen streaming needs the host to be on Windows (Parsec).");
+  ImGui::TextColored(kGrey, "Co-op over our own netcode (no streaming) is in development.");
+#endif
 }
 
 void TabComingSoon(const char* title, const char* text) {
