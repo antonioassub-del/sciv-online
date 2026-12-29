@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SCIV Online — Soulcalibur IV online on PC</title>
+<meta name="description" content="Soulcalibur IV (Xbox 360) recompiled natively for PC, with online play restored: player matches and Tower of Lost Souls co-op. Free fan project, bring your own disc.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@700;900&family=Inter:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    color-scheme:dark;
+    --bg:#121212;
+    --ink:#f2f2f2;
+    --soft:#1d1d1d;
+    --line:#2c2c2c;
+    --mute:#a8a39e;
+    --gold:#e8b64c;
+    --gold-fill:#c9962e;
+    --gold-ink:#ffd76a;
+  }
+  *{box-sizing:border-box;min-width:0}
+  body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+  h1,h2,h3{font-family:Archivo,Inter,sans-serif;line-height:1.08;margin:0;letter-spacing:-.02em}
+  a{color:inherit}
+  .wrap{max-width:1100px;margin:0 auto;padding:0 20px}
+  :focus-visible{outline:3px solid var(--gold-ink);outline-offset:2px}
+  @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+  /* Top bar */
+  .topbar{background:#0a0a0a;color:#fff;font-size:14px;border-bottom:1px solid var(--line)}
+  .topbar .wrap{display:flex;align-items:center;justify-content:center;gap:12px;min-height:44px;padding-top:6px;padding-bottom:6px;text-align:center;flex-wrap:wrap}
+  .topbar b{color:var(--gold-ink)}
+  .topbar a.go{background:var(--gold-fill);color:#141007;text-decoration:none;font-weight:700;padding:6px 14px;border-radius:999px;white-space:nowrap}
+  .topbar a.go:hover{filter:brightness(1.1)}
+
+  /* Header */
+  header{border-bottom:1px solid var(--line);position:sticky;top:0;background:rgba(18,18,18,.92);backdrop-filter:blur(8px);z-index:10}
+  header .wrap{display:flex;align-items:center;justify-content:space-between;height:64px;gap:24px}
+  .logo{display:flex;align-items:center;gap:10px;font:900 21px Archivo,sans-serif;text-decoration:none}
+  .logo i{display:grid;place-items:center;width:32px;height:32px;border-radius:9px;background:var(--gold-fill);color:#141007;font-style:normal;font-size:17px}
+  .logo b{color:var(--gold-ink)}
+  nav{display:flex;gap:20px;font-weight:500;align-items:center;white-space:nowrap}
+  nav a{text-decoration:none;color:var(--mute)}
+  nav a:hover{color:var(--ink)}
+  nav a.navdl{background:var(--gold-fill);color:#141007!important;border-radius:8px;padding:6px 12px;font-weight:700}
+  nav a.navdl:hover{filter:brightness(1.08)}
+  @media(max-width:760px){nav a:not(.navdl){display:none}}
+
+  /* Hero */
+  .hero{background:linear-gradient(180deg,#191507 0%,var(--bg) 100%);padding:56px 0 60px}
+  .duo{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:44px;align-items:center}
+  @media(max-width:860px){.duo{grid-template-columns:1fr}}
+  .hero h1{text-wrap:balance;font-size:clamp(32px,4.6vw,52px);font-weight:900;max-width:16ch}
+  .hero h1 span{color:var(--gold-ink)}
+  .hero p.lead{color:var(--mute);font-size:18px;max-width:52ch;margin:14px 0 26px}
+  .acts{display:flex;gap:10px;flex-wrap:wrap}
+  .btn{text-decoration:none;display:inline-flex;align-items:center;gap:8px;font-weight:700;padding:12px 22px;border-radius:999px;transition:filter .15s}
+  .btn-fill{background:var(--gold-fill);color:#141007}
+  .btn-fill:hover{filter:brightness(1.1)}
+  .btn-line{color:#fff;border:2px solid rgba(255,255,255,.55)}
+  .btn-line:hover{background:rgba(255,255,255,.1)}
+  .fine{font-size:14px;color:var(--mute);margin:14px 0 0;max-width:46ch}
+  .video{width:100%;aspect-ratio:16/9;display:block;border-radius:14px;background:#000;border:1px solid var(--line);box-shadow:0 18px 44px rgba(0,0,0,.45);object-fit:cover}
+  .vidcap{font-size:13.5px;color:var(--mute);text-align:center;margin:10px 0 0}
+  .vidcap a{color:var(--gold-ink);text-decoration:none}
+  .vidcap a:hover{text-decoration:underline}
+
+  /* Sections */
+  section{padding:64px 0}
+  section+section{border-top:1px solid var(--line)}
+  h2{font-size:clamp(24px,3vw,32px);font-weight:900;text-align:center;margin-bottom:36px}
+  h2 small{display:block;font-family:Inter;font-weight:500;font-size:15px;color:var(--mute);letter-spacing:0;margin-top:10px}
+
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:16px}
+  .card{background:var(--soft);border:1px solid var(--line);padding:22px;border-radius:14px}
+  .card h3{font-size:17px;margin-bottom:8px;color:var(--gold-ink)}
+  .card p{color:var(--mute);font-size:15px;margin:0}
+
+  /* Steps */
+  .steps{max-width:680px;margin:0 auto;display:grid;gap:14px}
+  .step{display:flex;gap:16px;background:var(--soft);border:1px solid var(--line);border-radius:14px;padding:18px 20px}
+  .step i{flex:none;display:grid;place-items:center;width:34px;height:34px;border-radius:999px;background:var(--gold-fill);color:#141007;font-style:normal;font-weight:900;font-family:Archivo}
+  .step p{margin:0;color:var(--mute);font-size:15px}
+  .step p b{color:var(--ink)}
+  code{background:#000;border:1px solid var(--line);padding:2px 7px;border-radius:5px;font-family:Consolas,monospace;font-size:13.5px;color:var(--gold-ink)}
+
+  .note{max-width:680px;margin:26px auto 0;padding:16px 20px;border-left:3px solid var(--gold);background:var(--soft);border-radius:0 12px 12px 0;color:var(--mute);font-size:14.5px}
+
+  /* CTA band */
+  .band{background:var(--gold-fill);color:#141007;text-align:center;padding:52px 20px}
+  .band h2{color:#141007;margin-bottom:12px}
+  .band p{max-width:52ch;margin:0 auto 24px;font-weight:500}
+  .band .btn{background:#141007;color:var(--gold-ink)}
+  .band .btn:hover{filter:brightness(1.25)}
+
+  footer{border-top:1px solid var(--line);padding:34px 20px;text-align:center;color:var(--mute);font-size:13.5px}
+  footer a{color:var(--gold-ink);text-decoration:none}
+  footer a:hover{text-decoration:underline}
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="wrap">
+    <span><b>Xbox LIVE is back</b> — online play for Soulcalibur IV on PC</span>
+    <a class="go" href="https://github.com/antonioassub-del/sciv-online">Get it on GitHub</a>
+  </div>
+</div>
+
+<header>
+  <div class="wrap">
+    <a class="logo" href="#"><i>⚔</i>SCIV<b>Online</b></a>
+    <nav>
+      <a href="#features">Features</a>
+      <a href="#install">Install</a>
+      <a href="#links">Links</a>
+      <a class="navdl" href="https://discord.gg/VQypw6wrs">Discord</a>
+    </nav>
+  </div>
+</header>
+
+<section class="hero">
+  <div class="wrap duo">
+    <div>
+      <h1>Soulcalibur IV <span>online</span>, natively on PC</h1>
+      <p class="lead">The game recompiled from your own Xbox 360 disc, with Xbox LIVE replaced by our own matchmaking server. Player matches, lobbies and Tower of Lost Souls co-op over the internet — no emulator.</p>
+      <div class="acts">
+        <a class="btn btn-fill" href="https://github.com/antonioassub-del/sciv-online">Download</a>
+        <a class="btn btn-line" href="https://discord.gg/VQypw6wrs">Join the Discord</a>
+      </div>
+      <p class="fine">Free fan project. No game files are distributed — you bring your own Soulcalibur IV (Xbox 360) copy.</p>
+    </div>
+    <div>
+      <video class="video" controls preload="metadata" playsinline title="Soulcalibur IV ONLINE is BACK – Recompiled for PC">
+        <source src="video.mp4" type="video/mp4">
+        Your browser does not support the video tag.
+      </video>
+      <p class="vidcap">Also on <a href="https://www.youtube.com/watch?v=uuQdnc95gsA" target="_blank" rel="noopener">YouTube</a></p>
+    </div>
+  </div>
+</section>
+
+<section id="features">
+  <div class="wrap">
+    <h2>What you get<small>Everything the original online mode had — plus co-op where the original had none.</small></h2>
+    <div class="grid">
+      <div class="card"><h3>⚔ Player Matches</h3><p>Create or search online fights over the internet with the game's original delay-based netcode.</p></div>
+      <div class="card"><h3>🗼 Tower co-op online</h3><p>Play Tower of Lost Souls with a partner in the host's session. Press F2 in game to open a lobby.</p></div>
+      <div class="card"><h3>💬 In-game chat</h3><p>Talk over the game in every mode with F1. Your IP is never shown to other players.</p></div>
+      <div class="card"><h3>🎨 Character fix</h3><p>The custom character pink-colour bug, fixed out of the box.</p></div>
+      <div class="card"><h3>🚀 Launcher</h3><p>Play, host the server, set your online name and update from GitHub — all in one launcher.</p></div>
+      <div class="card"><h3>🐧 Linux &amp; Steam Deck</h3><p>Builds natively on Linux (x86-64), with a Steam Deck guide included.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="install">
+  <div class="wrap">
+    <h2>Installation<small>One file builds everything from your own disc. About 30 min to 2 h, once.</small></h2>
+    <div class="steps">
+      <div class="step"><i>1</i><p><b>Download the setup.</b> Grab <code>SCIV-Online-Setup.bat</code> from Discord or the GitHub repo and double-click it.</p></div>
+      <div class="step"><i>2</i><p><b>Prepare your files.</b> Put your Soulcalibur IV (Xbox 360) <code>.iso</code> (or extracted files) plus <code>default.xexp</code> (Title Update 2, from your Xbox 360) in one folder.</p></div>
+      <div class="step"><i>3</i><p><b>Answer the questions.</b> Game folder, matchmaking server address and your online name. The installer builds the game — keep your PC on.</p></div>
+      <div class="step"><i>4</i><p><b>Allow the firewall.</b> When asked, allow <code>sciv.exe</code> and <code>sciv-server.exe</code> through Windows Firewall.</p></div>
+      <div class="step"><i>5</i><p><b>Play.</b> A <b>SCIV Online</b> shortcut appears on your Desktop. In game: Xbox LIVE → Player Match → create or search.</p></div>
+    </div>
+    <div class="note">
+      Hosting over the internet? One person ticks <b>Host the matchmaking server</b> in the launcher and forwards <b>TCP 36000</b> on the router. The match creator also forwards ports <b>1000 and 1001 (UDP and TCP)</b>. Full details in the README.
+    </div>
+  </div>
+</section>
+
+<div class="band">
+  <h2>The sword that seals fate runs again</h2>
+  <p>Join the community on Discord for support, updates and the setup file.</p>
+  <a class="btn" href="https://discord.gg/VQypw6wrs">Join the Discord</a>
+</div>
+
+<div class="band" style="background:var(--soft);color:var(--ink);border-top:1px solid var(--line);border-bottom:1px solid var(--line)">
+  <h2 style="color:var(--ink)">☕ Like this project?</h2>
+  <p>SCIV Online is free and built by one person in his spare time. A coffee on Ko-fi keeps the servers running and the project alive.</p>
+  <a class="btn" style="background:var(--gold-fill);color:#141007" href="https://ko-fi.com/tonassub" target="_blank" rel="noopener">☕ Support on Ko-fi</a>
+</div>
+
+<section id="links">
+  <div class="wrap">
+    <h2>Links</h2>
+    <div class="grid">
+      <div class="card"><h3>GitHub</h3><p><a href="https://github.com/antonioassub-del/sciv-online">github.com/antonioassub-del/sciv-online</a></p></div>
+      <div class="card"><h3>Discord</h3><p><a href="https://discord.gg/VQypw6wrs">discord.gg/VQypw6wrs</a></p></div>
+      <div class="card"><h3>Ko-fi</h3><p><a href="https://ko-fi.com/tonassub" target="_blank" rel="noopener">ko-fi.com/tonassub</a></p></div>
+      <div class="card"><h3>Credits</h3><p>FluffyQuack (recomp) · ReXGlue · Xenia &amp; AdrianCassar (netplay basis) · Xenia-WebServices (server API)</p></div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  Fan project, non-commercial. Not affiliated with Bandai Namco or Microsoft. Soulcalibur is a trademark of Bandai Namco. No game files or recompiled code are distributed here.<br><br>
+  ✦ SCIV Online ✦
+</footer>
+
+</body>
+</html>
