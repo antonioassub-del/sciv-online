@@ -120,6 +120,13 @@
 
   .note{max-width:680px;margin:26px auto 0;padding:16px 20px;border-left:3px solid var(--gold);background:var(--soft);border-radius:0 12px 12px 0;color:var(--mute);font-size:14.5px}
 
+
+  /* Ad */
+  .ad{max-width:980px;margin:0 auto 40px;text-align:center;padding:0 20px}
+  .ad small{display:block;color:var(--mute);font-size:12px;margin-bottom:6px}
+  .ad .box{display:inline-block;min-width:320px;min-height:50px}
+  @media(min-width:768px){.ad .box{min-width:728px;min-height:90px}}
+
   /* CTA band */
   .band{background:var(--gold-fill);color:#141007;text-align:center;padding:52px 20px}
   .band h2{color:#141007;margin-bottom:12px}
@@ -188,6 +195,8 @@
   </div>
 </section>
 
+<div class="ad"><small>Ads keep this free project running</small><div class="box" id="ad-topo"></div></div>
+
 <section id="install">
   <div class="wrap">
     <h2>Installation<small>One file builds everything from your own disc. About 30 min to 2 h, once.</small></h2>
@@ -233,5 +242,22 @@
   ✦ SCIV Online ✦
 </footer>
 
+<script>
+(function(){
+  var box = document.getElementById('ad-topo');
+  if(!box) return;
+  var mobile = window.innerWidth < 768;
+  var key = mobile ? '31028ed2b339754585865543b52d9409' : '561fd92617b1d99db34f58d7a17137d6';
+  var h = mobile ? 50 : 90;
+  var w = mobile ? 320 : 728;
+  var opt = document.createElement('script');
+  opt.textContent = 'atOptions = {"key":"' + key + '","format":"iframe","height":' + h + ',"width":' + w + ',"params":{}};';
+  box.appendChild(opt);
+  var tag = document.createElement('script');
+  tag.setAttribute('data-cfasync', 'false');
+  tag.src = 'https://bellnewyork.org/22/' + key;
+  box.appendChild(tag);
+})();
+</script>
 </body>
 </html>
