@@ -429,7 +429,42 @@ static const char* StatusText(int s) {
   }
 }
 
+// Connections open per address, so that one computer cannot use up the server.
+// Loopback is not limited: it is the owner, or a proxy in front of us.
+constexpr int kMaxPerIp = 24, kMaxClients = 1000;
+static std::mutex g_open_mutex;
+static std::map<std::string, int> g_open;
+static int g_open_total = 0;
+struct OpenSlot {
+  std::string ip;
+  bool ok = false;
+  explicit OpenSlot(const std::string& addr) : ip(addr) {
+    std::lock_guard<std::mutex> lk(g_open_mutex);
+    int& n = g_open[ip];
+    ok = g_open_total < kMaxClients && (n < kMaxPerIp || ip == "127.0.0.1");
+    ++n;
+    ++g_open_total;
+  }
+  ~OpenSlot() {
+    std::lock_guard<std::mutex> lk(g_open_mutex);
+    --g_open_total;
+    if (--g_open[ip] == 0) g_open.erase(ip);
+  }
+};
+
 static void ServeClient(sock_t c, std::string client_ip) {
+  const OpenSlot slot(client_ip);
+  if (!slot.ok) {
+    CLOSESOCK(c);
+    return;
+  }
+#ifdef _WIN32
+  DWORD tv = 10000;
+#else
+  timeval tv{10, 0};
+#endif
+  setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof(tv));
+  setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, (const char*)&tv, sizeof(tv));
   std::string data;
   char buf[4096];
   size_t header_end = std::string::npos;
@@ -464,8 +499,9 @@ static void ServeClient(sock_t c, std::string client_ip) {
   first >> method >> path;
   std::string body = data.substr(header_end + 4, content_length);
 
-  // Behind a proxy/tunnel: honours X-Forwarded-For.
-  {
+  // Behind a proxy/tunnel on this machine: honours X-Forwarded-For. From anybody
+  // else it would let a player register with somebody else's address.
+  if (client_ip == "127.0.0.1") {
     std::string headers = data.substr(0, header_end);
     std::string lh = Lower(headers);
     auto p = lh.find("x-forwarded-for:");
@@ -488,7 +524,7 @@ static void ServeClient(sock_t c, std::string client_ip) {
                     "Connection: close\r\n\r\n" + r.body;
   size_t sent = 0;
   while (sent < out.size()) {
-    int n = send(c, out.data() + sent, (int)(out.size() - sent), 0);
+    int n = send(c, out.data() + sent, (int)(out.size() - sent), kSendFlags);
     if (n <= 0) break;
     sent += n;
   }
@@ -514,7 +550,7 @@ int main(int argc, char** argv) {
   }
   listen(s, 64);
   Log("SCIV Online - server running on port " + std::to_string(port));
-  Log("Teste no navegador: http://127.0.0.1:" + std::to_string(port) + "/");
+  Log("Open in the browser: http://127.0.0.1:" + std::to_string(port) + "/");
 
   while (true) {
     sockaddr_in caddr{};

@@ -23,6 +23,7 @@ constexpr const char* kMagic = "SCIVCOOP/1\n";
 constexpr size_t kMaxPacket = 2u << 20;
 constexpr size_t kMaxVideoQueue = 512 * 1024;       // above this, video is dropped
 constexpr size_t kMaxQueue = 8u << 20;              // above this, the player is dropped
+constexpr size_t kMaxBytesPerSecond = 4u << 20;     // 32 Mbit/s: far above our best picture
 constexpr size_t kMaxConns = 400, kMaxRooms = 200;
 
 enum Type : uint8_t { kJson = 1, kVideo, kAudio, kPad, kRumble, kPing, kPong };
@@ -338,6 +339,8 @@ static void Serve(sock_t s, std::string data) {
   std::thread writer(Writer, c);
   std::vector<char> buf(64 * 1024);
   bool ok = true;
+  size_t second_bytes = 0;
+  auto second = Clock::now();
   while (ok) {
     size_t off = 0;
     while (data.size() - off >= 5) {
@@ -362,6 +365,12 @@ static void Serve(sock_t s, std::string data) {
     int n = recv(s, buf.data(), int(buf.size()), 0);
     if (n <= 0) break;
     data.append(buf.data(), size_t(n));
+    second_bytes += size_t(n);
+    if (Clock::now() - second >= std::chrono::seconds(1)) {
+      if (second_bytes > 3 * kMaxBytesPerSecond) break;  // some slack for bursts
+      second_bytes = 0;
+      second = Clock::now();
+    }
   }
   {
     std::lock_guard<std::mutex> lk(g_mx);
