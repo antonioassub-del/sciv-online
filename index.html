@@ -122,10 +122,15 @@
 
 
   /* Ad */
-  .ad{max-width:980px;margin:0 auto 40px;text-align:center;padding:0 20px}
+  .ad{display:none;max-width:980px;margin:0 auto 40px;padding:0 20px;text-align:center}
+  .ad.on{display:block}
   .ad small{display:block;color:var(--mute);font-size:12px;margin-bottom:6px}
-  .ad .box{display:inline-block;min-width:320px;min-height:50px}
-  @media(min-width:768px){.ad .box{min-width:728px;min-height:90px}}
+  .ad iframe{border:0;display:block;margin:0 auto;max-width:100%}
+  .ad-side{position:fixed;top:50%;transform:translateY(-50%);z-index:5;display:none}
+  .ad-side .ad{margin:0;padding:0}
+  .ad-side.l{left:max(4px,calc(50% - 550px - 176px))}
+  .ad-side.r{right:max(4px,calc(50% - 550px - 176px))}
+  @media(min-width:1480px) and (min-height:640px){.ad-side{display:block}}
 
   /* CTA band */
   .band{background:var(--gold-fill);color:#141007;text-align:center;padding:52px 20px}
@@ -195,7 +200,7 @@
   </div>
 </section>
 
-<div class="ad"><small>Ads keep this free project running</small><div class="box" id="ad-topo"></div></div>
+<div class="ad" data-slot="top"></div>
 
 <section id="install">
   <div class="wrap">
@@ -225,6 +230,8 @@
   <a class="btn" style="background:var(--gold-fill);color:#141007" href="https://ko-fi.com/tonassub" target="_blank" rel="noopener">☕ Support on Ko-fi</a>
 </div>
 
+<div class="ad" data-slot="middle"></div>
+
 <section id="links">
   <div class="wrap">
     <h2>Links</h2>
@@ -237,26 +244,49 @@
   </div>
 </section>
 
+<div class="ad" data-slot="footer"></div>
+<div class="ad-side l"><div class="ad" data-slot="left"></div></div>
+<div class="ad-side r"><div class="ad" data-slot="right"></div></div>
 <footer>
-  Fan project, non-commercial. Not affiliated with Bandai Namco or Microsoft. Soulcalibur is a trademark of Bandai Namco. No game files or recompiled code are distributed here.<br><br>
+  Unofficial fan project, supported by ads and donations. Not affiliated with Bandai Namco or Microsoft. Soulcalibur is a trademark of Bandai Namco. No game files or recompiled code are distributed here.<br>
+  Ads are served by Adsterra, which may use cookies. We never ask you to download anything from an ad.<br><br>
   ✦ SCIV Online ✦
 </footer>
 
 <script>
+/* ADS - same model as clipnowtool.com. Each slot takes an Adsterra zone key; an empty key keeps the slot hidden.
+   pc / mobile: [key, width, height]. native: key of a Native Banner. */
+var ADS = {
+  top:    {pc:['561fd92617b1d99db34f58d7a17137d6',728,90], mobile:['31028ed2b339754585865543b52d9409',320,50]},
+  middle: {native:''},
+  left:   {pc:['',160,600]},
+  right:  {pc:['',160,300]},
+  footer: {pc:['561fd92617b1d99db34f58d7a17137d6',728,90]}
+};
 (function(){
-  var box = document.getElementById('ad-topo');
-  if(!box) return;
-  var mobile = window.innerWidth < 768;
-  var key = mobile ? '31028ed2b339754585865543b52d9409' : '561fd92617b1d99db34f58d7a17137d6';
-  var h = mobile ? 50 : 90;
-  var w = mobile ? 320 : 728;
-  var opt = document.createElement('script');
-  opt.textContent = 'atOptions = {"key":"' + key + '","format":"iframe","height":' + h + ',"width":' + w + ',"params":{}};';
-  box.appendChild(opt);
-  var tag = document.createElement('script');
-  tag.setAttribute('data-cfasync', 'false');
-  tag.src = 'https://bellnewyork.org/22/' + key;
-  box.appendChild(tag);
+  var mobile = matchMedia('(max-width:760px)').matches;
+  document.querySelectorAll('.ad[data-slot]').forEach(function(el){
+    var s = ADS[el.dataset.slot], z = s && (mobile ? s.mobile : s.pc);
+    if (!el.parentElement.getClientRects().length) return;   // side banners on narrow screens
+    if (!(s.native || (z && z[0]))) return;
+    var label = document.createElement('small');
+    label.textContent = 'Advertisement';
+    el.appendChild(label); el.classList.add('on');
+    if (s.native){
+      var c = document.createElement('div'), j = document.createElement('script');
+      c.id = 'container-' + s.native;
+      j.async = true; j.setAttribute('data-cfasync','false');
+      j.src = 'https://bellnewyork.org/21/' + s.native;
+      el.appendChild(j); el.appendChild(c);
+      return;
+    }
+    var f = document.createElement('iframe');   // each banner in its own frame: atOptions never mix
+    f.width = z[1]; f.height = z[2]; f.scrolling = 'no'; f.loading = 'lazy'; f.title = 'Advertisement';
+    f.srcdoc = '<!DOCTYPE html><html><head><base target="_blank"><style>html,body{margin:0;overflow:hidden;background:transparent}</style></head><body>' +
+      "<script>atOptions={'key':'" + z[0] + "','format':'iframe','height':" + z[2] + ",'width':" + z[1] + ",'params':{}};<\/script>" +
+      '<script data-cfasync="false" src="https://bellnewyork.org/22/' + z[0] + '"><\/script></body></html>';
+    el.appendChild(f);
+  });
 })();
 </script>
 </body>
